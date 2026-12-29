@@ -253,7 +253,7 @@ static void budget_run(int start_minute, int period, const char* name, int expec
   gc_set_option(GC_OPT_CARD_PERIOD, period);
   gc_debug(GQ_DBG_SET_WEATHER, GQ_W_CLEAR);
   const int dt = 50;                     // 20 frames per second
-  long frames = 0, strips = 0, full = 0, last_full_ms = -100000, bad_gap = 0, t_ms = 0;
+  long frames = 0, blocks = 0, full = 0, last_full_ms = -100000, bad_gap = 0, t_ms = 0;
   int cards_open = 0, prev_card = 0;
   uint32_t ms_in_min = 0;
   int wall = start_minute;
@@ -262,11 +262,11 @@ static void budget_run(int start_minute, int period, const char* name, int expec
     t_ms += dt; ms_in_min += dt;
     if (ms_in_min >= 60000) { ms_in_min -= 60000; wall = (wall + 1) % 1440; gc_set_clock(wall / 60, wall % 60, 1); }
     uint32_t m = gc_dirty_mask();
-    for (int s = 0; s < GC_ROWS; s++) if (m & (1u << s)) gqt::render_strip_guarded(s);
+    int n = 0;                             // blocks of 24 columns, 10 to a strip (r16)
+    for (int s = 0; s < GC_ROWS; s++) if (m & (1u << s)) { n += popc(gc_dirty_cols(s)); gqt::render_strip_guarded(s); }
     gc_clear_dirty();
-    int n = popc(m);
-    frames++; strips += n;
-    if (n >= 12) {
+    frames++; blocks += n;
+    if (n >= 120) {
       full++;
       if (t_ms - last_full_ms < 2000) bad_gap++;
       last_full_ms = t_ms;
@@ -275,9 +275,9 @@ static void budget_run(int start_minute, int period, const char* name, int expec
     if (c && !prev_card) cards_open++;
     prev_card = c;
   }
-  double avg = (double)strips / frames;
-  std::printf("%s: avg dirty strips %.2f, full redraws %ld (too close %ld), cards opened %d\n", name, avg, full, bad_gap, cards_open);
-  CHECK(avg <= 5.0);
+  double avg = (double)blocks / 10 / frames;
+  std::printf("%s: avg dirty blocks in whole strips %.2f, full redraws %ld (too close %ld), cards opened %d\n", name, avg, full, bad_gap, cards_open);
+  CHECK(avg <= 2.0);                     // r15 sent up to 5 strips a frame
   CHECK(bad_gap <= 1);   // a card closing right after a hero event (curtain/fight) may cluster once in 10 minutes
   CHECK(cards_open >= expect_cards_min);
 }
@@ -443,7 +443,7 @@ static int hud_ink(const uint16_t* a, const uint16_t* bg, int x0, int x1) {
 static uint16_t hbase[GC_STRIP_PIXELS], hcur[GC_STRIP_PIXELS], hprev[GC_STRIP_PIXELS];
 
 // R6: the bar is gold, wood, season on the left and temperature (right aligned, just left of the clock) plus the
-// clock on the right; the weather group never starts left of x = 100, the clock is fixed at 184..237.
+// clock on the right; the weather group never starts left of x = 100, the clock is fixed at 181..238.
 static const int ICON_MIN = 100;
 
 static void test_hud_weather() {
@@ -453,8 +453,8 @@ static void test_hud_weather() {
   gc_set_status(0, "IP 192.168.1.50");
   gc_debug(GQ_DBG_SET_DAY, 21);                               // winter: live snow and simulated snow look alike
   G.s.dv_day = 21;                                            // R8: no deep mission today (it would move the hero into a generated room mid-test)
-  // R5: the bar is laid out by real widths, so find where the weather icon starts (the clock is fixed at 184..237)
-  const int CLK = 184;
+  // R5: the bar is laid out by real widths, so find where the weather icon starts (the clock is fixed at 181..238)
+  const int CLK = 181;
   // nothing left of the weather icon and no clock pixel (x >= 178) changes, for every state, unit and temperature
   // (the base is the same state without live data: the simulated machine set to it)
   for (int wx = 0; wx < GQ_W_COUNT; wx++) {

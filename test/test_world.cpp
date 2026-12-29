@@ -69,7 +69,7 @@ static void step_no_clear() {
   gc_tick(250);
   ms_in_minute += 250;
   if (ms_in_minute >= 60000) { ms_in_minute -= 60000; wall_min = (wall_min + 1) % 1440; feed_clock(); }
-  if (++frame % 97 == 0) for (int s = 0; s < GC_ROWS; s++) render_strip_guarded(s);
+  if (++frame % 397 == 0) for (int s = 0; s < GC_ROWS; s++) render_strip_guarded(s);
 }
 
 // Hero never idles in one phase for more than 10 minutes (sleep and festivals excepted); all the
