@@ -8,7 +8,7 @@
 #define TY(t) ((t) / GC_COLS)
 
 // ---- art ids of design 10.5 that gc_internal.h does not name. Prefixed W so they cannot
-// collide with names other chunks add (WT_ = tile, WI_ = items sheet, WC_ = chars sheet).
+// collide with names other chunks add (WT_ = tile, WI_ = icon).
 enum {
   WT_VOID = 29, WT_ICE, WT_SNOWMAN,
   WT_BOARD = 32, WT_WELL, WT_LANTERN_POST, WT_LANTERN_LIT, WT_BRIDGE_H, WT_BRIDGE_V, WT_CROP_0, WT_CROP_1, WT_CROP_2,
@@ -25,17 +25,6 @@ enum {
   WI_STONE = 16, WI_MUSHROOM, WI_BERRY, WI_FLOWER, WI_SHELL, WI_ORE, WI_GEM, WI_CROP, WI_SEED, WI_HERB, WI_GEL,
   WI_HEART_EMPTY = 33, WI_EXCL = 35, WI_SCROLL = 36, WI_POOF = 38, WI_POOF2 = 39
 };
-// chars sheet (design 10.5)
-enum {
-  WC_BED = 6, WC_SIT = 7, WC_SWING_LEFT = 11, WC_SWING_DOWN = 12, WC_HURT = 13, WC_CHEER = 14, WC_SWING_UP = 15,
-  WC_HEAD = 16,            // + head*3 + dir (0 down, 1 up, 2 left; right = flipped left)
-  WC_MON = 40,             // slime, bat, crab, ghost: A/B each
-  WC_CRIT = 48,            // chicken, frog, butterfly: A/B; firefly 54; bird 55
-  WC_CAT = 56,             // down, side A, side B, asleep
-  WC_BOSS = 60,            // A, B, hurt
-  WC_DBOSS = 63            // R11: boss b of the deep missions is cell 63 + b (63..77)
-};
-
 // ---- spots: named tiles of an area (16 at most), looked up with world_spot()
 enum { SP_ENTRY, SP_DOOR, SP_COUNTER, SP_BED, SP_TABLE, SP_DOCK, SP_BOARD, SP_SITE,
        SP_TARGET_A, SP_TARGET_B, SP_TARGET_C, SP_TARGET_D, SP_PLAZA, SP_GARDEN, SP_BENCH, SP_PILE, SP_COUNT };
@@ -68,7 +57,7 @@ struct Actor {
   int32_t timer;           // ms
   uint16_t anim_acc;
   uint32_t sig;
-  int16_t box_y, box_h;
+  int16_t box_x, box_y, box_w, box_h;   // the pixels it covered when it was last drawn
 };
 
 extern Actor A[A_COUNT];
@@ -105,7 +94,6 @@ void hero_force_activity(int gq_act);
 void hero_force_boss(int boss);                 // GQ_DBG_BOSS (preview and tests)
 void hero_force_delve(int biome, uint32_t seed);   // GQ_DBG_DELVE
 const char* hero_place_name(int place);
-int  hero_place_icon(int place);   // tile cell used as the place icon on the (retired) postcard
 int  hero_max_hearts(void);
 void npc_populate(void);                    // fills the actor slots for the loaded area
 void npc_sync(void);                        // hourly: villagers arrive and leave

@@ -109,6 +109,7 @@ void ui_curtain(int close);                      // 1 = start closing, 0 = start
 int  ui_curtain_closed(void);                    // fully closed
 int  ui_curtain_covers(int strip);
 int  ui_card_covers(int strip);
+int  ui_covers(int strip);                       // the interface hides this strip completely
 int  ui_busy(void);                              // dialogue, curtain or card on screen
 void ui_status_changed(void);                    // network status lines changed
 void fmt_compact(char* out, uint32_t v);         // 3.7
@@ -116,4 +117,3 @@ void fmt_uint(char* out, uint32_t v);            // plain decimal, at most 10 di
 
 // ---- gamecore.cpp (chunk 2)
 void gfx_set_look(const GqLook* look);
-extern uint16_t g_act[16];

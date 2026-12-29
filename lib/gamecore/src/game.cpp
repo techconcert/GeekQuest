@@ -109,10 +109,8 @@ void village_tick(uint32_t dt) {
 }
 
 void village_render(int s, uint16_t* out) {
-  if (ui_card_covers(s)) { ui_render(s, out); return; }
-  if (ui_curtain_covers(s)) {
-    for (int i = 0; i < GC_STRIP_PIXELS; i++) out[i] = 0;
-  } else {
+  if (ui_curtain_covers(s)) { fill_rect(out, s * GC_STRIP_H, 0, s * GC_STRIP_H, GC_W, GC_STRIP_H, 0); return; }
+  if (!ui_covers(s)) {
     world_render(s, out);
     weather_render(s, out);
   }
