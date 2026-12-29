@@ -108,6 +108,15 @@ void pushRows(int y, int h, const uint16_t* px) {
   }
 }
 
+void pushRect(int x, int y, int w, int h, const uint16_t* px) {
+  if (s_asleep) return;
+  window(x, y, x + w - 1, y + h - 1);
+  for (int r = 0; r < h; r++, px += 240) {
+    if (((uintptr_t)px & 3) == 0) SPI.writeBytes((const uint8_t*)px, (uint32_t)w * 2);
+    else for (int i = 0; i < w; i++) SPI.write16(px[i], false);
+  }
+}
+
 void fill(uint16_t c) {
   if (s_asleep) return;
   window(0, 0, 239, 239);

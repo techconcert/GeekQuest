@@ -3,6 +3,7 @@
 #include "gq_test.h"
 #include "../lib/gamecore/src/gc_internal.h"
 #include "../lib/gamecore/src/gq_mod.h"
+#include "../lib/gamecore/src/gfx.h"
 
 extern void ui_debug_show_card(int id);
 extern "C++" const char* ui_band_text(void);
@@ -54,6 +55,10 @@ static GqLook look(int season, int wash_k, int wash_rgb, int t) {
   return l;
 }
 
+// r16: colours of the world go through gfx_world_colour (away from lamps), the interface keeps g_ui.
+static uint16_t world_col(int i) { return i ? gfx_world_colour(GC_RD16(&GC_PALETTE[i])) : 0; }
+static uint32_t world_hash() { uint32_t h = 2166136261u; for (int s = 1; s < GC_ROWS - 1; s++) { gqt::render_strip_guarded(s); for (int i = 0; i < GC_STRIP_PIXELS; i++) h = (h ^ gqt::strip[i]) * 16777619u; } return h; }
+
 static void test_palette() {
   gc_init(GC_SCENE_VILLAGE, 7, 0);
   static const int depths[] = {0, 40, 100};
@@ -66,31 +71,27 @@ static void test_palette() {
       for (int i = 0; i < 16; i++) {
         uint16_t want = i ? ref_colour(GC_RD16(&GC_PALETTE[i]), d, t) : 0;
         uint16_t ui = i ? ref_colour(GC_RD16(&GC_PALETTE[i]), d, 256) : 0;
-        if (t == 256 && i) CHECK(g_pal[i] == old_colour(GC_RD16(&GC_PALETTE[i]), d));
-        CHECK(g_pal[i] == want);
-        CHECK(g_act[i] == want);
+        if (t == 256 && i) CHECK(world_col(i) == old_colour(GC_RD16(&GC_PALETTE[i]), d));
+        CHECK(world_col(i) == want);
         CHECK(g_ui[i] == ui);
       }
     }
   }
   gc_set_depth(0);
-  // season: world palette changes, actors and UI do not
+  // season: the ground and the trees change, the interface does not
   GqLook sp = look(0, 0, 0, 256);
   gfx_set_look(&sp);
-  uint16_t spring[16], act[16], ui[16];
-  for (int i = 0; i < 16; i++) { spring[i] = g_pal[i]; act[i] = g_act[i]; ui[i] = g_ui[i]; }
+  uint16_t spring[16], ui[16];
+  for (int i = 0; i < 16; i++) { spring[i] = world_col(i); ui[i] = g_ui[i]; }
+  uint32_t seen[4] = {world_hash()};
   for (int s = 1; s < 4; s++) {
     GqLook l = look(s, 0, 0, 256);
     gc_clear_dirty();
     gfx_set_look(&l);
     CHECK(gc_dirty_mask() == (1u << GC_ROWS) - 1);
-    int diff = 0;
-    for (int i = 0; i < 16; i++) {
-      diff += g_pal[i] != spring[i];
-      CHECK(g_act[i] == act[i]);
-      CHECK(g_ui[i] == ui[i]);
-    }
-    CHECK(diff >= 3);
+    for (int i = 0; i < 16; i++) CHECK(g_ui[i] == ui[i]);
+    seen[s] = world_hash();
+    for (int k = 0; k < s; k++) CHECK(seen[k] != seen[s]);
     gc_clear_dirty();
     gfx_set_look(&l);                      // unchanged look: nothing dirty
     CHECK(gc_dirty_mask() == 0);
@@ -98,18 +99,18 @@ static void test_palette() {
   // wash at full strength: everything but transparent becomes the wash colour
   GqLook w = look(0, 255, 0xFFFF, 256);
   gfx_set_look(&w);
-  for (int i = 1; i < 16; i++) { CHECK(g_pal[i] == 0xFFFF); CHECK(g_act[i] == 0xFFFF); CHECK(g_ui[i] == ui[i]); }
+  for (int i = 1; i < 16; i++) { CHECK(world_col(i) == 0xFFFF); CHECK(g_ui[i] == ui[i]); }
   // partial wash lies between the base colour and the wash colour
   GqLook h = look(0, 128, 0xFFFF, 256);
   gfx_set_look(&h);
   for (int i = 1; i < 16; i++) {
-    CHECK(((g_pal[i] >> 11) & 31) >= ((spring[i] >> 11) & 31));
-    CHECK((g_pal[i] & 31) >= (spring[i] & 31));
+    CHECK(((world_col(i) >> 11) & 31) >= ((spring[i] >> 11) & 31));
+    CHECK((world_col(i) & 31) >= (spring[i] & 31));
   }
   // tint up to 320 never overflows a channel
   GqLook br = look(0, 0, 0, 320);
   gfx_set_look(&br);
-  for (int i = 1; i < 16; i++) CHECK(g_pal[i] != 0 || GC_RD16(&GC_PALETTE[i]) == 0);
+  for (int i = 1; i < 16; i++) CHECK(world_col(i) != 0 || GC_RD16(&GC_PALETTE[i]) == 0);
   std::printf("palette ok\n");
 }
 
@@ -235,7 +236,7 @@ static void test_banner() {
   CHECK(gc_dirty_mask() & (1u << (GC_ROWS - 1)));
   gqt::render_strip_guarded(14);
   int lit = 0;
-  for (int i = 0; i < GC_STRIP_PIXELS; i++) lit += gqt::strip[i] == g_ui[P_WHITE];
+  for (int i = 0; i < GC_STRIP_PIXELS; i++) lit += gqt::strip[i] == g_ui[P_YELLOW];
   CHECK(lit > 50);
   for (int i = 0; i < 4 * 7; i++) gc_tick(250);   // 6 s later it is gone
   gc_clear_dirty();
@@ -252,7 +253,7 @@ static void budget_run(int start_minute, int period, const char* name, int expec
   gc_set_option(GC_OPT_CARD_PERIOD, period);
   gc_debug(GQ_DBG_SET_WEATHER, GQ_W_CLEAR);
   const int dt = 50;                     // 20 frames per second
-  long frames = 0, strips = 0, full = 0, last_full_ms = -100000, bad_gap = 0, t_ms = 0;
+  long frames = 0, blocks = 0, full = 0, last_full_ms = -100000, bad_gap = 0, t_ms = 0;
   int cards_open = 0, prev_card = 0;
   uint32_t ms_in_min = 0;
   int wall = start_minute;
@@ -261,11 +262,11 @@ static void budget_run(int start_minute, int period, const char* name, int expec
     t_ms += dt; ms_in_min += dt;
     if (ms_in_min >= 60000) { ms_in_min -= 60000; wall = (wall + 1) % 1440; gc_set_clock(wall / 60, wall % 60, 1); }
     uint32_t m = gc_dirty_mask();
-    for (int s = 0; s < GC_ROWS; s++) if (m & (1u << s)) gqt::render_strip_guarded(s);
+    int n = 0;                             // blocks of 24 columns, 10 to a strip (r16)
+    for (int s = 0; s < GC_ROWS; s++) if (m & (1u << s)) { n += popc(gc_dirty_cols(s)); gqt::render_strip_guarded(s); }
     gc_clear_dirty();
-    int n = popc(m);
-    frames++; strips += n;
-    if (n >= 12) {
+    frames++; blocks += n;
+    if (n >= 120) {
       full++;
       if (t_ms - last_full_ms < 2000) bad_gap++;
       last_full_ms = t_ms;
@@ -274,9 +275,9 @@ static void budget_run(int start_minute, int period, const char* name, int expec
     if (c && !prev_card) cards_open++;
     prev_card = c;
   }
-  double avg = (double)strips / frames;
-  std::printf("%s: avg dirty strips %.2f, full redraws %ld (too close %ld), cards opened %d\n", name, avg, full, bad_gap, cards_open);
-  CHECK(avg <= 5.0);
+  double avg = (double)blocks / 10 / frames;
+  std::printf("%s: avg dirty blocks in whole strips %.2f, full redraws %ld (too close %ld), cards opened %d\n", name, avg, full, bad_gap, cards_open);
+  CHECK(avg <= 2.0);                     // r15 sent up to 5 strips a frame
   CHECK(bad_gap <= 1);   // a card closing right after a hero event (curtain/fight) may cluster once in 10 minutes
   CHECK(cards_open >= expect_cards_min);
 }
@@ -442,7 +443,7 @@ static int hud_ink(const uint16_t* a, const uint16_t* bg, int x0, int x1) {
 static uint16_t hbase[GC_STRIP_PIXELS], hcur[GC_STRIP_PIXELS], hprev[GC_STRIP_PIXELS];
 
 // R6: the bar is gold, wood, season on the left and temperature (right aligned, just left of the clock) plus the
-// clock on the right; the weather group never starts left of x = 100, the clock is fixed at 184..237.
+// clock on the right; the weather group never starts left of x = 100, the clock is fixed at 181..238.
 static const int ICON_MIN = 100;
 
 static void test_hud_weather() {
@@ -452,8 +453,8 @@ static void test_hud_weather() {
   gc_set_status(0, "IP 192.168.1.50");
   gc_debug(GQ_DBG_SET_DAY, 21);                               // winter: live snow and simulated snow look alike
   G.s.dv_day = 21;                                            // R8: no deep mission today (it would move the hero into a generated room mid-test)
-  // R5: the bar is laid out by real widths, so find where the weather icon starts (the clock is fixed at 184..237)
-  const int CLK = 184;
+  // R5: the bar is laid out by real widths, so find where the weather icon starts (the clock is fixed at 181..238)
+  const int CLK = 181;
   // nothing left of the weather icon and no clock pixel (x >= 178) changes, for every state, unit and temperature
   // (the base is the same state without live data: the simulated machine set to it)
   for (int wx = 0; wx < GQ_W_COUNT; wx++) {

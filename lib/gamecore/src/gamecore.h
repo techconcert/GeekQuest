@@ -10,6 +10,8 @@
 #define GC_ROWS 15
 #define GC_STRIP_H 16
 #define GC_STRIP_PIXELS (GC_W * GC_STRIP_H)
+#define GC_BLOCK 24        // redraw granularity inside a strip
+#define GC_BLOCKS (GC_W / GC_BLOCK)
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,11 +42,15 @@ void gc_set_fps(int fps_x10);
 
 // Bit n set = strip n (pixel rows n*16..n*16+15) needs re-sending.
 uint32_t gc_dirty_mask(void);
+// Bit n set = columns n*24..n*24+23 of the strip need re-sending (r16).
+uint32_t gc_dirty_cols(int strip);
 void gc_clear_dirty(void);
 void gc_mark_all_dirty(void);
 
 // Render one 240x16 strip into out[240*16].
 void gc_render_strip(int strip, uint16_t* out);
+// The same, but only columns x0..x1-1 (multiples of 24); the rest of out is left as it is.
+void gc_render_part(int strip, uint16_t* out, int x0, int x1);
 
 #include "gq_night.h"   // GC_NIGHT_START_MIN / GC_NIGHT_END_MIN: the built-in night
 

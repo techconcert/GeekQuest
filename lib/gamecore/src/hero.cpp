@@ -9,9 +9,7 @@
 enum { ACT_NONE = GQ_ACT_NONE, ACT_HOME = 32, ACT_BREAKFAST = 33, ACT_FEST = 34, ACT_DELVE = 35, ACT_BOSS = 36 };
 
 static const char* const PLACE_NAME[4] = {"CAVES", "RUINS", "FOREST", "TOWER"};
-static const uint8_t PLACE_ICON[4] = {T_ROCK, T_FENCE, T_WATER, T_WALL_DOOR};
 const char* hero_place_name(int place) { return PLACE_NAME[place & 3]; }
-int hero_place_icon(int place) { return PLACE_ICON[place & 3]; }
 
 // ------------------------------------------------------------------- state
 static int32_t  s_act_ms, s_phase_ms;

@@ -119,7 +119,7 @@ static void freeze(Actor* a) {
 
 static int live(void) { int n = 0; for (int i = 0; i < BOSS_SHOTS; i++) n += g_bshot[i].life != 0; return n; }
 
-static void shot_rows(const BossShot* s) { mark_rows((s->y >> 4) - 8, 16); }
+static void shot_rows(const BossShot* s) { mark_rect((s->x >> 4) - 8, (s->y >> 4) - 8, 16, 16); }
 
 static void pool_clear(void) {
   for (int i = 0; i < BOSS_SHOTS; i++) if (g_bshot[i].life) { shot_rows(&g_bshot[i]); g_bshot[i].life = 0; }

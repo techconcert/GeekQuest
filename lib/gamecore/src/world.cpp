@@ -2,28 +2,13 @@
 // area changes through the curtain, dynamic objects, sprite list and dirty tracking.
 // (design 11.5; hero.cpp holds the scheduler and the activities, npc.cpp the others.)
 #include "world_priv.h"
+#include "gfx.h"
+#include "gfx_ids.h"
 #include "boss.h"
 #include "map_data.h"
 #include "delve.h"
 
 Actor A[A_COUNT];
-
-// villager clothes: the hero body through a palette remap (heads are final-colour overlays and are
-// drawn WITHOUT a remap). palette: 0 . 1 k 2 g 3 G 4 l 5 b 6 B 7 s 8 w 9 W 10 f 11 p 12 r 13 o 14 a 15 Y
-static const uint8_t NPC_REMAP[12][16] GC_ROM_ATTR = {
-  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},     // (hero)
-  {0, 1, 2, 3, 4, 6, 15, 7, 8, 12, 10, 11, 12, 13, 14, 15},   // Mira: red dress, blonde
-  {0, 1, 2, 3, 4, 14, 13, 7, 8, 2, 10, 11, 12, 13, 14, 15},   // Bram: green coat, white hair
-  {0, 1, 2, 3, 4, 1, 5, 7, 8, 15, 10, 11, 12, 13, 14, 6},     // Pip: yellow shirt, dark hair
-  {0, 1, 2, 3, 4, 13, 12, 7, 8, 1, 10, 11, 12, 13, 14, 15},   // Odda
-  {0, 1, 2, 3, 4, 4, 3, 7, 8, 10, 10, 11, 12, 13, 14, 15},    // Finn
-  {0, 1, 2, 3, 4, 1, 2, 7, 8, 12, 10, 11, 12, 13, 14, 15},    // Tess
-  {0, 1, 2, 3, 4, 11, 3, 7, 8, 4, 10, 11, 12, 13, 14, 15},    // Luma
-  {0, 1, 2, 3, 4, 15, 13, 7, 8, 14, 10, 11, 12, 13, 14, 15},  // Wren
-  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 6, 13, 14, 15},      // R8 monsters: beetle (crab, red -> brown)
-  {0, 1, 8, 14, 13, 5, 6, 7, 8, 9, 10, 11, 14, 13, 14, 15},   //   ooze (slime, greens -> grey/white/dark), rock crab (red -> grey)
-  {0, 1, 5, 12, 11, 5, 6, 7, 8, 9, 10, 11, 15, 13, 8, 15},    //   ember slime (greens -> red/pink/brown), night bat (grey -> dark, eyes -> yellow)
-};
 
 // ---------------------------------------------------------------- world state
 static uint8_t  s_walk[GC_ROWS][GC_COLS];
@@ -31,9 +16,8 @@ static uint8_t  s_area;
 static uint8_t  s_spot[SP_COUNT];
 static struct { uint8_t tile, area, spot; } s_exit[6];
 static uint8_t  s_nexit;
-static uint32_t s_rows_water, s_rows_fire, s_rows_bell;
-static uint8_t  s_water_frame, s_fire_frame, s_bell_frame, s_zzz_frame;
-static uint32_t s_water_acc, s_fire_acc, s_bell_acc, s_dyn_acc, s_idle_acc, s_zzz_acc;
+static uint8_t  s_fount_frame, s_fire_frame, s_bell_frame, s_zzz_frame;
+static uint32_t s_fount_acc, s_fire_acc, s_bell_acc, s_dyn_acc, s_idle_acc, s_zzz_acc;
 static int32_t  s_bell_ms;
 static uint8_t  s_resync, s_rebuild;
 
@@ -44,7 +28,7 @@ static struct { uint8_t st, area, spot, show; uint16_t t; } s_tr;
 enum { TR_IDLE, TR_CLOSE, TR_OPEN };
 
 // ---- sprite list (static, 48 entries: 8 actors x at most 6 each)
-struct Op { int16_t x, y; uint8_t sheet, cell, flip, actor, top, remap; };
+struct Op { int16_t x, y, base; uint8_t id, flip, top, folk, rows; };   // base: the lower edge it is sorted by; top: drawn over everything
 static Op s_ops[48];
 static int s_nops;
 
@@ -378,8 +362,6 @@ static void apply_dyn(void) {
     if (s_dyn[i].timer && s_dyn[i].area == s_area) g_obj[TY(s_dyn[i].tile)][TX(s_dyn[i].tile)] = s_dyn[i].now;
 }
 
-static uint8_t anim_tile(uint8_t t);
-
 void world_build_area(int area) {
   if (area < 0 || area > GQ_AREA_DELVE) area = GQ_AREA_VILLAGE;
   s_area = (uint8_t)area;
@@ -419,14 +401,8 @@ void world_build_area(int area) {
     }
   apply_dyn();
   recompute_walk();
-  s_rows_water = s_rows_fire = s_rows_bell = 0;
-  for (int y = 0; y < GC_ROWS; y++)
-    for (int x = 0; x < GC_COLS; x++) {
-      uint8_t g = g_ground[y][x], o = g_obj[y][x];
-      if (g == T_WATER || g == WT_WAVE || o == WT_FOUNTAIN) s_rows_water |= 1u << y;
-      if (o == T_FIRE || o == WT_HEARTH || o == WT_TORCH) s_rows_fire |= 1u << y;
-      if (o == WT_BELL_TOP) s_rows_bell |= 1u << y;
-    }
+  s_nops = 0;                                    // nobody is drawn until the next tick has placed them
+  gfx_map_changed(area);
 }
 
 int world_spot(int spot, int* tx, int* ty) {
@@ -480,12 +456,15 @@ int world_next_hop(int from, int to) {
 }
 
 // ------------------------------------------------------- dynamic objects
+static int mark_objects(int a, int b);
+static void mark_object(int tx, int ty) { mark_rect(tx * 16 - 8, ty * 16 - 20, 32, 40); }
+
 void world_obj_change(int tx, int ty, int now, int regrow_s) {
   if (tx < 0 || ty < 0 || tx >= GC_COLS || ty >= GC_ROWS) return;
   if (s_area == GQ_AREA_DELVE) {   // generated rooms keep no timers: the change is final until the room is rebuilt
     g_obj[ty][tx] = (uint8_t)now;
     recompute_walk();
-    mark_rows(ty * 16, 16);
+    mark_object(tx, ty);
     return;
   }
   uint8_t t = TI(tx, ty);
@@ -507,7 +486,7 @@ void world_obj_change(int tx, int ty, int now, int regrow_s) {
   s_dyn[slot].timer = (uint16_t)(regrow_s < 1 ? 1 : (regrow_s > 60000 ? 60000 : regrow_s));
   g_obj[ty][tx] = (uint8_t)now;
   recompute_walk();
-  mark_rows(ty * 16, 16);
+  mark_object(tx, ty);
 }
 
 static int occupied(int x, int y) {
@@ -527,7 +506,7 @@ static void dyn_tick(void) {
     if (d->area == s_area && !tile_walk(g_ground[y][x], (uint8_t)next) && occupied(x, y)) { d->timer = 5; continue; }
     d->now = next;
     if (again) d->timer = 300;
-    if (d->area == s_area) { g_obj[y][x] = next; recompute_walk(); mark_rows(y * 16, 16); }
+    if (d->area == s_area) { g_obj[y][x] = next; recompute_walk(); mark_object(x, y); }
   }
 }
 
@@ -605,7 +584,7 @@ static void transition_tick(uint32_t dt) {
   }
 }
 
-void world_chime(void) { s_bell_ms = 6000; }
+void world_chime(void) { s_bell_ms = 6000; mark_objects(WT_BELL_BASE, WT_BELL_BASE); }
 
 // ------------------------------------------------------ sprite composition
 static int actor_ops(int i, Op* ops) {
@@ -613,82 +592,96 @@ static int actor_ops(int i, Op* ops) {
   int n = 0;
   static const uint8_t cycle[4] = {0, 1, 0, 2};
   if (a->kind == AK_NONE) return 0;
+  int flip = a->dir == DIR_RIGHT, tall = 0;
+  int16_t base = (int16_t)(a->y + 16);
   if (a->visible) {
-    int row = a->dir == DIR_RIGHT ? (int)DIR_LEFT : (int)a->dir;
-    int flip = a->dir == DIR_RIGHT;
     if (a->kind == AK_HERO || a->kind == AK_VILLAGER) {
-      int cell = HERO_CELL_BASE[row] + cycle[a->step];
+      int face_ = a->dir == DIR_DOWN ? 0 : (a->dir == DIR_UP ? 1 : 2), child = a->id == GQ_NPC_PIP && a->kind == AK_VILLAGER;
+      int npc = a->kind == AK_VILLAGER ? a->id : 0;
+      Op body = {a->x, a->y, base, (uint8_t)((child ? GX_C_d0 : GX_V_d0) + face_ * 3 + cycle[a->step]), (uint8_t)flip, 0, (uint8_t)(npc <= 8 ? npc : 0), 99};
+      Op item = {0, 0, base, 0, 0, 0, 0, 99};
+      int has_item = a->item != I_NONE, item_behind = a->dir == DIR_UP && a->pose == POSE_NORMAL, hd = gfx_head(npc, a->dir);
+      Op head = {a->x, a->y, base, (uint8_t)(hd < 0 ? 0 : hd), (uint8_t)flip, 0, 0, 99};
       switch (a->pose) {
-        case POSE_BED: cell = WC_BED; break;
-        case POSE_SIT: cell = WC_SIT; break;
-        case POSE_SWING: cell = a->dir == DIR_DOWN ? WC_SWING_DOWN : (a->dir == DIR_UP ? WC_SWING_UP : WC_SWING_LEFT); break;
-        case POSE_HURT: cell = WC_HURT; break;
-        case POSE_CHEER: cell = WC_CHEER; break;
+        case POSE_BED: body.id = GX_V_d0; body.flip = 0; body.y = (int16_t)(a->y - 18); body.rows = 5; hd = -1; break;      // only the hair shows on the pillow
+        case POSE_SIT: body.y = head.y = (int16_t)(a->y + 2); body.rows = 14; break;
+        case POSE_SWING:                                                    // a step forward and the sword
+          body.id = (uint8_t)(body.id - cycle[a->step] + 1);
+          has_item = 1;
+          item.id = GX_ICON0 + (a->dir == DIR_DOWN ? WI_SWORD_DOWN : WI_SWORD_UP);
+          item.x = (int16_t)(a->x + (a->dir == DIR_LEFT ? -9 : (a->dir == DIR_RIGHT ? 9 : (a->dir == DIR_UP ? 5 : -5))));
+          item.y = (int16_t)(a->y + (a->dir == DIR_DOWN ? 9 : (a->dir == DIR_UP ? -11 : -4)));
+          item_behind = a->dir == DIR_UP;
+          break;
+        case POSE_HURT: body.id = GX_V_CHEER; body.flip = 1; body.y = (int16_t)(a->y + 1); break;
+        case POSE_CHEER: if (!child) { body.id = GX_V_CHEER; body.y = head.y = (int16_t)(a->y - 1); } break;
         default: break;
       }
-      int item_behind = a->dir == DIR_UP && a->pose == POSE_NORMAL;
-      Op body = {a->x, a->y, SH_CHARS, (uint8_t)cell, (uint8_t)flip, (uint8_t)i, 0, (uint8_t)(a->kind == AK_VILLAGER ? a->id : 0)};
-      Op item = {0, 0, SH_ITEMS, 0, 0, (uint8_t)i, 0, 0};
-      int has_item = a->item != I_NONE;
-      if (has_item) {
-        item.cell = (uint8_t)a->item;
-        if (a->item == I_LOG) { item.x = a->x; item.y = (int16_t)(a->y - 9); item_behind = 0; }
+      if (child) head.y = (int16_t)(a->y + 6);
+      if (a->item != I_NONE && a->pose != POSE_SWING) {
+        item.id = (uint8_t)(GX_ICON0 + a->item);
+        if (a->item == I_LOG) { item.x = a->x; item.y = (int16_t)(a->y - 12); item_behind = 0; }
         else if (a->item == I_ROD) {
           item.flip = (uint8_t)(a->dir == DIR_LEFT);
           item.x = (int16_t)(a->x + (a->dir == DIR_LEFT ? -10 : 10));
           item.y = (int16_t)(a->y - 6);
         } else {  // axe, pick, hammer
-          int dx = a->dir == DIR_LEFT ? -9 : (a->dir == DIR_RIGHT ? 9 : 6);
           item.flip = (uint8_t)(a->dir == DIR_LEFT);
-          item.x = (int16_t)(a->x + dx);
-          item.y = (int16_t)(a->y + (a->dir == DIR_DOWN ? 2 : -2));
+          item.x = (int16_t)(a->x + (a->dir == DIR_LEFT ? -9 : (a->dir == DIR_RIGHT ? 9 : 6)));
+          item.y = (int16_t)(a->y + (a->dir == DIR_DOWN ? 2 : -3));
         }
       }
       if (has_item && item_behind) ops[n++] = item;
       ops[n++] = body;
-      if (a->kind == AK_VILLAGER && a->id >= 1 && a->id <= 8) {
-        int hd = a->dir == DIR_DOWN ? 0 : (a->dir == DIR_UP ? 1 : 2);
-        Op head = {a->x, a->y, SH_CHARS, (uint8_t)(WC_HEAD + (a->id - 1) * 3 + hd), (uint8_t)flip, (uint8_t)i, 0, 0};
-        ops[n++] = head;
-      }
+      if (hd >= 0) { ops[n++] = head; tall = 3; }
       if (has_item && !item_behind) ops[n++] = item;
       if (a->item == I_ROD) {
-        Op bob = {(int16_t)(a->x + 26), (int16_t)(a->y + 6 + a->bob), SH_ITEMS, I_BOBBER, 0, (uint8_t)i, 0, 0};
+        Op bob = {(int16_t)(a->x + 26), (int16_t)(a->y + 6 + a->bob), base, GX_ICON0 + I_BOBBER, 0, 0, 0, 99};
         ops[n++] = bob;
       }
     } else {
-      int cell = 0, fl = flip;
+      int id, fl = flip;
       if (a->kind == AK_CRITTER) {
-        static const uint8_t base[5] = {WC_CRIT, WC_CRIT + 2, WC_CRIT + 4, WC_CRIT + 6, WC_CRIT + 7};
+        static const uint8_t first[5] = {GX_CHICKEN0, GX_FROG0, GX_FLY0, GX_FIREFLY, GX_BIRD};
         int t = a->id < 5 ? a->id : 0;
-        cell = base[t] + (t < 3 ? (a->anim & 1) : 0);
+        id = first[t] + (t < 3 ? (a->anim & 1) : 0);
       } else if (a->kind == AK_CAT) {
-        cell = a->pose == POSE_BED ? WC_CAT + 3 : (a->dir == DIR_DOWN || a->dir == DIR_UP ? WC_CAT : WC_CAT + 1 + (a->step & 1));
-      } else {   // monster
-        if (a->phase) cell = WC_DBOSS + a->phase - 1;   // R11 deep boss: one frame
-        else if (a->id == GQ_MON_BOSS) cell = a->pose == POSE_HURT ? WC_BOSS + 2 : WC_BOSS + (a->anim & 1);
-        else cell = WC_MON + (a->id < 4 ? a->id : 0) * 2 + (a->anim & 1);
-        fl = a->phase ? A[A_HERO].x > a->x : (a->anim >> 1) & 1;   // monsters face either way, for life; a deep boss faces the hero
+        id = a->pose == POSE_BED ? GX_CAT3 : (a->dir == DIR_DOWN || a->dir == DIR_UP ? GX_CAT0 : GX_CAT1 + (a->step & 1));
+      } else if (a->phase) {                                                // a boss of the deep missions faces the hero
+        id = GX_BOSS0 + a->phase - 1;
+        fl = A[A_HERO].x > a->x;
+        tall = 13;
+      } else if (a->id == GQ_MON_BOSS) {
+        id = a->pose == POSE_HURT ? GX_KING2 : GX_KING0 + (a->anim & 1);
+        fl = 0;
+        tall = 11;
+      } else {
+        static const uint8_t first[4][3] = {{GX_SLIME0, GX_OOZE0, GX_EMBER0}, {GX_BAT0, GX_BAT0, GX_NBAT0}, {GX_CRAB0, GX_RCRAB0, GX_BEETLE0}, {GX_GHOST0, GX_GHOST0, GX_GHOST0}};
+        int k = a->id < 4 ? a->id : 0, row = a->bob;                         // the recolours of r8: 9 beetle, 10 ooze and rock crab, 11 ember slime and night bat
+        id = first[k][row == 10 ? 1 : (row ? 2 : 0)] + (a->anim & 1);
+        fl = (a->anim >> 1) & 1;                                            // monsters look either way, for life
       }
-      Op body = {a->x, a->y, SH_CHARS, (uint8_t)cell, (uint8_t)fl, (uint8_t)i, 0, a->kind == AK_MONSTER ? a->bob : (uint8_t)0};
-      ops[n++] = body;   // a monster's palette row (R8 recolours) is kept in bob
+      Op body = {a->x, a->y, base, (uint8_t)id, (uint8_t)fl, 0, 0, 99};
+      ops[n++] = body;
     }
   }
   if (a->kind == AK_HERO && a->visible && a->pose == POSE_BED) {
     // R5: "Zzz Zzz Zzz" drifting up from the pillow while the hero sleeps with the screen on (3 copies, each starts again below the head)
     for (int k = 0; k < 3; k++) {
       int f = (s_zzz_frame + k * 2) % 6;
-      Op z = {(int16_t)(a->x + 4 + k * 9), (int16_t)(a->y - 6 - f * 3), SH_ITEMS, (uint8_t)I_ZZZ, 0, (uint8_t)i, 1, 0};
+      Op z = {(int16_t)(a->x + 6 + k * 9), (int16_t)(a->y - 18 - f * 3), base, GX_ICON0 + I_ZZZ, 0, 1, 0, 99};
       ops[n++] = z;
     }
     return n;
   }
   if (a->emote != I_NONE) {
-    Op e = {a->ex >= 0 ? a->ex : a->x, a->ex >= 0 ? a->ey : (int16_t)(a->y - 16), SH_ITEMS, (uint8_t)a->emote, 0, (uint8_t)i, 1, 0};
+    Op e = {a->ex >= 0 ? a->ex : a->x, a->ex >= 0 ? a->ey : (int16_t)(a->y - 18 - tall), base, (uint8_t)(GX_ICON0 + a->emote), 0, 1, 0, 99};
     ops[n++] = e;
   }
   return n;
 }
+
+static int has_foot(const Actor* a) { return a->visible && (a->kind == AK_HERO || a->kind == AK_VILLAGER) && a->pose != POSE_BED; }
 
 static void rebuild_ops(void) {
   Op tmp[6];
@@ -696,80 +689,164 @@ static void rebuild_ops(void) {
   for (int i = 0; i < A_COUNT; i++) {
     int n = actor_ops(i, tmp);
     uint32_t h = 2166136261u;
-    int miny = 9999, maxy = -9999;
+    int x0 = 9999, y0 = 9999, x1 = -9999, y1 = -9999;
+    if (has_foot(&A[i])) { x0 = A[i].x + 2; x1 = x0 + 12; y0 = A[i].y + 13; y1 = y0 + 4; }
     for (int k = 0; k < n; k++) {
-      h = (h ^ (uint32_t)(uint16_t)tmp[k].x) * 16777619u;
-      h = (h ^ (uint32_t)(uint16_t)tmp[k].y) * 16777619u;
-      h = (h ^ (uint32_t)(tmp[k].sheet << 16 | tmp[k].cell << 8 | tmp[k].flip)) * 16777619u;
-      h = (h ^ tmp[k].remap) * 16777619u;
-      if (tmp[k].y < miny) miny = tmp[k].y;
-      if (tmp[k].y + 16 > maxy) maxy = tmp[k].y + 16;
-      if (s_nops < 48) s_ops[s_nops++] = tmp[k];
+      const Op& o = tmp[k];
+      h = (h ^ (uint32_t)(uint16_t)o.x) * 16777619u;
+      h = (h ^ (uint32_t)(uint16_t)o.y) * 16777619u;
+      h = (h ^ (uint32_t)(o.id << 16 | o.rows << 8 | o.flip)) * 16777619u;
+      h = (h ^ o.folk) * 16777619u;
+      GfxBox b = gfx_box(o.x, o.y, o.id, o.flip);
+      if (b.x < x0) x0 = b.x;
+      if (b.y < y0) y0 = b.y;
+      if (b.x + b.w > x1) x1 = b.x + b.w;
+      if (b.y + b.h > y1) y1 = b.y + b.h;
+      if (s_nops < 48) s_ops[s_nops++] = o;
     }
     h ^= (uint32_t)n;
     if (h != A[i].sig) {
-      mark_rows(A[i].box_y, A[i].box_h);
-      if (n) mark_rows(miny, maxy - miny);
+      mark_rect(A[i].box_x, A[i].box_y, A[i].box_w, A[i].box_h);
+      if (!n) x0 = y0 = x1 = y1 = 0;
+      mark_rect(x0, y0, x1 - x0, y1 - y0);
       A[i].sig = h;
-      A[i].box_y = (int16_t)(n ? miny : 0);
-      A[i].box_h = (int16_t)(n ? maxy - miny : 0);
+      A[i].box_x = (int16_t)x0; A[i].box_y = (int16_t)y0; A[i].box_w = (int16_t)(x1 - x0); A[i].box_h = (int16_t)(y1 - y0);
     }
   }
   for (int i = 0; i < BOSS_SHOTS; i++) {      // R11: the boss's shots
     const BossShot& sh = g_bshot[i];
-    if (sh.life && s_nops < 48) { Op o = {(int16_t)((sh.x >> 4) - 8), (int16_t)((sh.y >> 4) - 8), SH_ITEMS, sh.icon, 0, 0, 1, 0}; s_ops[s_nops++] = o; }
+    if (sh.life && s_nops < 48) { Op o = {(int16_t)((sh.x >> 4) - 8), (int16_t)((sh.y >> 4) - 8), 0, (uint8_t)(GX_ICON0 + sh.icon), 0, 1, 0, 99}; s_ops[s_nops++] = o; }
   }
-  for (int i = 1; i < s_nops; i++) {          // stable insertion sort by (top, y)
+  for (int i = 1; i < s_nops; i++) {          // stable insertion sort by (top, base)
     Op k = s_ops[i];
     int j = i - 1;
-    while (j >= 0 && (s_ops[j].top > k.top || (s_ops[j].top == k.top && s_ops[j].y > k.y))) { s_ops[j + 1] = s_ops[j]; j--; }
+    while (j >= 0 && (s_ops[j].top > k.top || (s_ops[j].top == k.top && s_ops[j].base > k.base))) { s_ops[j + 1] = s_ops[j]; j--; }
     s_ops[j + 1] = k;
   }
 }
 
 // ------------------------------------------------------------------ render
-static uint8_t anim_tile(uint8_t t) {
-  switch (t) {
-    case T_WATER: return s_water_frame ? (uint8_t)T_WATER2 : t;
-    case WT_WAVE: return s_water_frame ? (uint8_t)WT_WAVE2 : t;
-    case WT_FOUNTAIN: return s_water_frame ? (uint8_t)WT_FOUNTAIN2 : t;
-    case T_FIRE: return s_fire_frame ? (uint8_t)T_FIRE2 : t;
-    case WT_HEARTH: return s_fire_frame ? (uint8_t)WT_HEARTH2 : t;
-    case WT_TORCH: return s_fire_frame ? (uint8_t)WT_TORCH2 : t;
-    case WT_BELL_TOP: return s_bell_frame ? (uint8_t)WT_BELL_TOP2 : t;
-    case WT_LANTERN_POST: return cal_is_night() ? (uint8_t)WT_LANTERN_LIT : t;
-    case WT_WALL_IN_WINDOW: return (s_area == GQ_AREA_HOME && cal_is_night()) ? (uint8_t)WT_WINDOW_MOON : t;
-    default: return t;
-  }
+// What stands on a tile, as a sprite: 255 = nothing, or drawn by the ground or by another tile of the same thing.
+enum { ID0 = 255 };
+static const uint8_t OBJ_SPR[96] GC_ROM_ATTR = {
+  ID0, ID0, ID0, ID0, ID0, ID0, GX_TREE0, GX_ROCK, ID0, ID0, ID0, ID0, ID0, ID0, ID0, ID0, ID0, ID0, ID0, ID0,                       // 0..19 ground, tree, rock, houses
+  GX_FENCE, GX_DOCK, GX_BENCH, GX_STUMP, GX_LOGPILE, GX_FIRE0, GX_FIRE0, GX_SIGNS, GX_SIGNT, ID0, ID0, GX_SNOWMAN,                    // 20..31
+  GX_BOARD, GX_WELL, GX_LANTERN, GX_LANTERN, GX_BRIDGE, GX_BRIDGE, GX_CROP0, GX_CROP1, GX_CROP2,                                      // 32..40
+  GX_STALL, ID0, GX_FLOWERBED, GX_BELLT, ID0, ID0, GX_FOUNT, GX_FOUNT, GX_STAGE, ID0, GX_FTABLE, GX_LIGHTS, GX_BUSH, GX_MUSHROOM, GX_HERB,   // 41..55
+  GX_PINE, ID0, GX_SHELL, ID0, ID0, GX_REEDS, GX_BOAT, GX_CHEST,                                                                      // 56..63
+  ID0, ID0, ID0, GX_OREROCK, GX_GEMROCK, GX_STALAG, ID0, ID0, ID0, GX_PILLAR, ID0, GX_ALTAR, GX_CHESTO, GX_TORCH0, GX_TORCH0, GX_STAIRS,   // 64..79
+  ID0, ID0, ID0, ID0, ID0, GX_BED, GX_TABLE, GX_STOOL, GX_COUNTER, GX_SHELF, GX_BARREL, GX_HEARTH, GX_HEARTH, ID0, GX_PLANT, ID0,      // 80..95
+};
+
+// Things one walks on: they lie under everybody, whatever row he stands in.
+static int is_flat(int o) { return o == T_DOCK || o == WT_BRIDGE_V || o == WT_BRIDGE_H || o == T_BENCH || o == WT_STOOL || o == WT_BED_BOT || o == WT_SAND_SHELL || o == WT_HERB || o == WT_MUSHROOM || o == WT_CROP_0 || o == WT_STAIRS; }
+
+static uint32_t tile_hash(int x, int y) { uint32_t h = (uint32_t)(x * 73 + y * 151 + s_area * 31 + 7) * 2654435761u; return h >> 20; }
+
+static int tree_sprite(int x, int y) {
+  // spring, summer, autumn, winter: + 0 green, 1 blossom, 2 dry green, 3 orange, 4 red, 5 snow
+  static const uint8_t K[4][4] = {{0, 0, 1, 0}, {2, 2, 0, 2}, {3, 4, 3, 2}, {5, 5, 5, 5}};
+  uint32_t h = tile_hash(x, y);
+  return ((h & 1) ? GX_TREE1 : GX_TREE0) + K[gfx_season()][(h >> 1) & 3];
 }
 
-static void render_row(uint16_t* out, int s) {
-  for (int tx = 0; tx < GC_COLS; tx++) {
-    uint8_t g = g_ground[s][tx];
-    if (g == WT_VOID) {
-      for (int r = 0; r < 16; r++) for (int c = 0; c < 16; c++) out[r * GC_W + tx * 16 + c] = 0;
-      continue;
-    }
-    blit_tile(out, tx * GC_TILE, GC_TILES(anim_tile(g)), 0);
-    uint8_t o = g_obj[s][tx];
-    if (o != T_NONE) blit_tile(out, tx * GC_TILE, GC_TILES(anim_tile(o)), 1);
+static GC_NOINLINE void put(uint16_t* out, int y0, int x, int y, int id, int flip) { gfx_sprite(out, y0, x, y, id, flip, 0, 99); }
+
+void world_draw_object(uint16_t* out, int y0, int tx, int ty) {
+  int o = g_obj[ty][tx], x = tx * 16, y = ty * 16;
+  if (o >= 96) return;
+  if (o == T_WALL_WIN_L && ty) {                       // a house: its roof tiles say which one
+    int r = g_obj[ty - 1][tx];
+    put(out, y0, x, y - 16, r == T_ROOF_RED ? GX_HOME : (r == T_ROOF_BLUE ? GX_SHOP : GX_TAVERN), 0);
+    return;
   }
+  if (o == WT_RUIN_DOOR) { if (ty == 0) put(out, y0, x, 13, GX_GATE, 0); return; }       // behind the top bar: shown in the wall face below it
+  int id = GC_RD8(&OBJ_SPR[o]);
+  if (id == ID0) return;
+  switch (o) {
+    case T_TREE: id = tree_sprite(tx, ty); break;
+    case WT_PINE: if (gfx_season() == GQ_WINTER) id = GX_PINE_W; break;
+    case T_FIRE: id += s_fire_frame; break;
+    case WT_TORCH: if (ty == GC_ROWS - 1) return; id += s_fire_frame; y += ty ? 1 : 20; break;
+    case WT_BED_BOT: y -= 16; break;
+    case WT_BELL_BASE:
+      put(out, y0, x, y - 16, id, 0);
+      put(out, y0, x + (s_bell_ms > 0 ? s_bell_frame * 2 - 1 : 0), y - 8, GX_BELL, 0);
+      return;
+    case WT_HEARTH: put(out, y0, x, y, id, 0); put(out, y0, x, y, GX_FLAME0 + s_fire_frame, 0); return;
+    default: break;
+  }
+  put(out, y0, x, y, id, o == WT_FOUNTAIN && s_fount_frame);
+}
+
+void world_draw_hero(uint16_t* out, int y0, int x, int y, int dir, int step) {
+  gfx_sprite(out, y0, x, y, GX_V_d0 + (dir == DIR_DOWN ? 0 : (dir == DIR_UP ? 3 : 6)) + step, dir == DIR_RIGHT, 0, 99);
+}
+
+// Marks everything whose tile is a or b. Returns how many there are.
+static int mark_objects(int a, int b) {
+  int n = 0;
+  for (int y = 0; y < GC_ROWS; y++)
+    for (int x = 0; x < GC_COLS; x++) {
+      int o = g_obj[y][x];
+      if (o != a && o != b) continue;
+      n++;
+      if (o == WT_BELL_BASE) mark_rect(x * 16 - 4, y * 16 - 9, 24, 28);
+      else if (o == WT_TORCH) mark_rect(x * 16, y ? y * 16 - 6 : 13, 16, 24);
+      else mark_rect(x * 16 - 2, y * 16 - 14, 24, 32);
+    }
+  return n;
+}
+
+static void lights(int s) {
+  gfx_light_begin(s);
+  int dark = gfx_dark();
+  for (int y = s - 5 < 0 ? 0 : s - 5; y < s + 6 && y < GC_ROWS; y++)
+    for (int x = 0; x < GC_COLS; x++) {
+      int o = g_obj[y][x], px = x * 16 + 8, py = y * 16 + 8;
+      if (o == WT_TORCH) gfx_light_add(px, y ? py : 22, 90, 60);
+      else if (o == WT_ALTAR) gfx_light_add(px, py - 6, 34, 34);
+      else if (o == WT_GEM_ROCK && s_area != GQ_AREA_VILLAGE) gfx_light_add(px, py, 22, 22);
+      else if (!dark) continue;
+      else if (o == WT_HEARTH) gfx_light_add(px, py + 6, 78, 60);
+      else if (o == WT_TABLE) gfx_light_add(px, py - 6, 40, 34);
+      else if (o == T_FIRE) gfx_light_add(px, py, 56, 60);
+      else if (o == WT_LANTERN_POST) gfx_light_add(px, py - 14, 40, 52);
+      else if (o == WT_FEST_LIGHTS || o == WT_STAGE_L) gfx_light_add(px, py, 34, 40);
+      else if (o == T_WALL_WIN_L || o == T_WALL_WIN_R) gfx_light_add(px, py + 2, 30, 46);
+      else if (o == T_WALL_DOOR) gfx_light_add(px, py - 14, 24, 44);
+    }
 }
 
 void world_render(int s, uint16_t* out) {
   int y0 = s * GC_STRIP_H;
-  render_row(out, s);
-  for (int i = 0; i < s_nops; i++) {
-    const Op& o = s_ops[i];
-    if (o.y >= y0 + GC_STRIP_H || o.y + 16 <= y0) continue;
-    uint8_t rm[16];
-    const uint8_t* remap = 0;
-    if (o.remap && o.remap < 12) {
-      for (int k = 0; k < 16; k++) rm[k] = GC_RD8(&NPC_REMAP[o.remap][k]);
-      remap = rm;
+  gfx_ground(out, s);
+  for (int ty = s ? s - 1 : 0; ty <= s + 1 && ty < GC_ROWS; ty++)         // what lies on the ground
+    for (int tx = 0; tx < GC_COLS; tx++) {
+      int g = g_ground[ty][tx], o = g_obj[ty][tx], x = tx * 16, y = ty * 16;
+      if (o == T_NONE) {
+        uint32_t h = tile_hash(tx, ty);
+        if (g == T_FLOWER) put(out, y0, x + (int)(h & 3), y + (int)(h >> 2 & 3), GX_FLOWERS, (int)(h >> 4 & 1));
+        else if (g == T_TUFT && gfx_season() != GQ_WINTER) put(out, y0, x + (int)(h & 7) - 3, y + (int)(h >> 3 & 7) - 3, GX_TUFT0 + (int)(h >> 6 & 1), 0);
+        else if (g == WT_CAVE_EXIT) put(out, y0, x, y, GX_EXIT, 0);
+      }
+      if (g == WT_WALL_IN_WINDOW && g_obj[ty + 1][tx] != WT_SHELF) put(out, y0, x, y, GX_WINDOW, 0);
+      if (is_flat(o)) world_draw_object(out, y0, tx, ty);
     }
-    blit_sprite(out, y0, o.x, o.y, sheet_cell(o.sheet, o.cell), o.flip, remap, g_act);
+  int k = 0;
+  for (int ty = s ? s - 1 : 0; ty <= s + 4; ty++) {                       // row by row: the things of a row, then who stands before them
+    if (ty < GC_ROWS)
+      for (int tx = 0; tx < GC_COLS; tx++) if (g_obj[ty][tx] != T_NONE && !is_flat(g_obj[ty][tx])) world_draw_object(out, y0, tx, ty);
+    for (; k < s_nops && !s_ops[k].top && s_ops[k].base < (ty + 2) * 16; k++) {
+      const Op& o = s_ops[k];
+      if (o.id >= GX_V_d0 && o.id < GX_V_CHEER && o.rows != 5) gfx_foot(out, y0, o.x + 8, o.base - 1, 6);
+      gfx_sprite(out, y0, o.x, o.y, o.id, o.flip, o.folk, o.rows);
+    }
   }
+  while (k < s_nops && !s_ops[k].top) k++;
+  for (; k < s_nops; k++) gfx_sprite(out, y0, s_ops[k].x, s_ops[k].y, s_ops[k].id, s_ops[k].flip, 0, 99);
+  lights(s);
+  gfx_light_pass(out, s);
 }
 
 // ------------------------------------------------------------ init and tick
@@ -778,8 +855,8 @@ void world_init(void) {
   s_tr.st = TR_IDLE;
   s_resync = s_rebuild = 0;
   s_bell_ms = 0;
-  s_water_frame = s_fire_frame = s_bell_frame = 0;
-  s_water_acc = s_fire_acc = s_bell_acc = s_dyn_acc = s_idle_acc = 0;
+  s_fount_frame = s_fire_frame = s_bell_frame = 0;
+  s_fount_acc = s_fire_acc = s_bell_acc = s_dyn_acc = s_idle_acc = 0;
   for (int i = 0; i < A_COUNT; i++) { actor_clear(&A[i]); }
   boss_clear();
   Actor* h = &A[A_HERO];
@@ -801,15 +878,20 @@ void world_tick(uint32_t dt) {
   transition_tick(dt);
 
   // animated tiles
-  s_water_acc += dt;
-  if (s_water_acc >= 650) { s_water_acc -= 650; s_water_frame ^= 1; g_dirty |= s_rows_water; if (s_rows_water) s_idle_acc = 0; }
+  if (gfx_water_tick(dt)) s_idle_acc = 0;
+  s_fount_acc += dt;
+  if (s_fount_acc >= 650) { s_fount_acc -= 650; s_fount_frame ^= 1; mark_objects(WT_FOUNTAIN, WT_FOUNTAIN); }
   s_fire_acc += dt;
-  if (s_fire_acc >= 220) { s_fire_acc -= 220; s_fire_frame ^= 1; g_dirty |= s_rows_fire; if (s_rows_fire) s_idle_acc = 0; }
+  if (s_fire_acc >= 220) {
+    s_fire_acc -= 220;
+    s_fire_frame ^= 1;
+    if (mark_objects(T_FIRE, WT_HEARTH) | mark_objects(WT_TORCH, WT_TORCH)) s_idle_acc = 0;
+  }
   if (s_bell_ms > 0) {
     s_bell_ms -= (int32_t)dt;
     s_bell_acc += dt;
-    if (s_bell_acc >= 300) { s_bell_acc = 0; s_bell_frame ^= 1; g_dirty |= s_rows_bell; }
-    if (s_bell_ms <= 0 && s_bell_frame) { s_bell_frame = 0; g_dirty |= s_rows_bell; }
+    if (s_bell_acc >= 300) { s_bell_acc = 0; s_bell_frame ^= 1; mark_objects(WT_BELL_BASE, WT_BELL_BASE); }
+    if (s_bell_ms <= 0) { s_bell_frame = 0; mark_objects(WT_BELL_BASE, WT_BELL_BASE); }
   }
   // R5: the hero's Zzz while he lies in bed
   if (A[A_HERO].visible && A[A_HERO].pose == POSE_BED) {

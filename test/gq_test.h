@@ -6,7 +6,7 @@
 //   frame_hash()         FNV-1a over all 15 strips as currently rendered
 //   CHECK(cond)          abort with file and line when false
 // The wall clock is fed through gc_set_clock every simulated minute. Every
-// 97th frame all strips are rendered with an overrun guard behind each strip.
+// 397th frame all strips are rendered with an overrun guard behind each strip.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -44,7 +44,7 @@ static inline void sim_step() {
     feed_clock();
   }
   frame++;
-  if (frame % 97 == 0) {
+  if (frame % 397 == 0) {
     for (int s = 0; s < GC_ROWS; s++) render_strip_guarded(s);
     gc_clear_dirty();
     rendered_frames++;

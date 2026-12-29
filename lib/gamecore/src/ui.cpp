@@ -1,6 +1,7 @@
 // UI (chunk 2): HUD, bottom band, banners, dialogue box, quest postcard, curtain, info cards,
 // number formatting. Design sections 3.7, 6.3 to 6.7.
 #include "world_priv.h"
+#include "gfx.h"
 
 static uint32_t g_since_init;
 static int      g_status_band;          // 1 = network status lines may be shown in the bottom band
@@ -20,10 +21,6 @@ static struct {
   uint32_t acc;
   int32_t hold;
 } D;
-
-// quest postcard animation (strips 12..14 while the hero is away)
-static uint32_t s_pc_acc;
-static int16_t  s_pc_sig = -1;
 
 // HUD and band change detection
 static uint32_t s_hud_sig;
@@ -56,7 +53,7 @@ static uint8_t  s_card_dirty;
 static uint8_t  s_card_dbg;             // 1 = opened from the debug panel: stays up whatever the hero does
 static int8_t   s_hour_seen;            // last hour announced by HOUR events
 
-enum { UI_I_EXCL = 35, UI_I_SCROLL = 36 };   // items.png cells (design 10.5)
+enum { UI_I_EXCL = 35, UI_I_SCROLL = 36 };   // icons
 static const int CARD_X = 8, CARD_Y = 32, CARD_W = 224, CARD_H = 176;
 static const uint32_t CARD_MASK = 0x1FFCu;   // strips 2..12
 
@@ -123,6 +120,14 @@ static int item_icon(int item) {
 // --------------------------------------------------------------- dialogue
 static void card_close(void);
 
+// The strips the interface hides completely: the bars, the dialogue box, a card. The world under them is neither drawn nor marked.
+static uint32_t cover_mask(void) { return 1u | 1u << (GC_ROWS - 1) | (D.active ? 0x7000u : 0) | (s_card ? CARD_MASK : 0); }
+int ui_covers(int strip) { return (int)(cover_mask() >> strip & 1); }
+
+enum { DLG_X = 10, DLG_W = GC_W - 2 * DLG_X };
+static int d_split(void) { int i = 0; while (i < D.len && D.text[i] != '|') i++; return i; }      // where the first line ends
+static int d_room(const char* line, int n) { return gfx_text_w(line, n, 0) > DLG_W ? 0 : 999; }   // 0: this line needs its letters closer together
+
 void ui_say(int who, const char* text, int32_t hold_ms) {
   card_close();
   D.active = 1;
@@ -132,6 +137,7 @@ void ui_say(int who, const char* text, int32_t hold_ms) {
   D.shown = 0;
   D.acc = 0;
   D.hold = hold_ms;
+  g_cover = cover_mask();
   mark_rows(192, 48);
 }
 
@@ -141,11 +147,20 @@ static void dialogue_tick(uint32_t dt) {
   if (!D.active) return;
   if (D.shown < D.len) {
     D.acc += dt;
-    while (D.acc >= 45 && D.shown < D.len) { D.acc -= 45; D.shown++; mark_rows(192, 48); }
+    while (D.acc >= 45 && D.shown < D.len) {                      // one more letter: only its blocks are sent
+      D.acc -= 45;
+      int sp = d_split(), second = D.shown > sp, a = second ? sp + 1 : 0;
+      const char* line = D.text + a;
+      int n = D.shown - a, w = gfx_text_w(line, n, 0) - (d_room(line, (second ? D.len : sp) - a) ? 0 : n);
+      g_cover = 0;
+      if (D.shown != sp) mark_rect(DLG_X + w, second ? 222 : 208, 16, 16);
+      g_cover = cover_mask();
+      D.shown++;
+    }
     return;
   }
   D.hold -= (int32_t)dt;
-  if (D.hold <= 0) { D.active = 0; mark_rows(192, 48); }
+  if (D.hold <= 0) { D.active = 0; g_cover = cover_mask(); mark_rows(192, 48); }
 }
 
 // ----------------------------------------------------------------- curtain
@@ -305,6 +320,7 @@ static void card_close(void) {
   if (!s_card) return;
   s_card = 0;
   s_card_ms = 0;
+  g_cover = cover_mask();
   mark_rows(16, 208);          // strips 1..13
 }
 
@@ -318,6 +334,7 @@ static void card_open(int id, int32_t hold_ms) {
   s_card_sig = 0;
   s_card_acc2 = 0;
   s_card_dirty = 1;
+  g_cover = cover_mask();
   mark_rows(16, 208);
 }
 
@@ -326,6 +343,7 @@ void ui_debug_show_card(int id) {
   else card_close();
 }
 
+void ui_clock_changed(void) { s_card_dirty = 1; }      // a card shows it at once
 int ui_card_id(void) { return s_card; }
 
 int ui_card_covers(int strip) { return s_card && strip >= 2 && strip <= 12; }
@@ -343,7 +361,6 @@ static int card_can_open(void) {
   if (D.active || s_ck || s_cdir) return 0;
   if (hero_activity() == GQ_ACT_FIGHT) return 0;
   if (cal_festival() >= 0) return 0;
-  if (hero_away_progress(0) >= 0) return 0;
   if (G.night_quiet && cal_is_night()) return 0;
   return 1;
 }
@@ -367,7 +384,7 @@ static void card_tick(uint32_t dt) {
   if (s_card) {
     s_card_ms -= (int32_t)dt;
     if (s_card_ms <= 0) { card_close(); return; }
-    if (!s_card_dbg && (hero_away_progress(0) >= 0 || hero_activity() == GQ_ACT_FIGHT)) { card_close(); return; }
+    if (!s_card_dbg && hero_activity() == GQ_ACT_FIGHT) { card_close(); return; }
     s_card_acc2 += dt;
     if (s_card_acc2 >= 500) {
       s_card_acc2 = 0;
@@ -422,8 +439,6 @@ void ui_init(void) {
   g_status_acc = 0;
   s_show_status = 0;
   D.active = 0;
-  s_pc_acc = 0;
-  s_pc_sig = -1;
   s_hud_sig = 0;
   s_band_sig = 0;
   s_band_acc = 0;
@@ -435,19 +450,11 @@ void ui_init(void) {
   s_card = 0; s_card_dbg = 0; s_card_ms = 0; s_card_acc = 0; s_card_pend = 0; s_card_next = 0;
   s_card_dirty = 0; s_card_acc2 = 0;
   s_hour_seen = (int8_t)(cal_minute() / 60);
+  g_cover = cover_mask();
   band_update();
 }
 
-// --------------------------------------------------------------- postcard
-// Triangle wave 0..255..0 of the away progress: the hero walks out and back.
-static int tri(int progress) { return progress < 128 ? progress * 2 : (255 - progress) * 2; }
-
-static int pc_hero_x(int progress) { return 24 + (176 * tri(progress) / 255 & ~1); }
-
-static int pc_frame(void) { return (int)((s_pc_acc / 150) & 3); }
-
-static const int PC_BOX_X = 3, PC_BOX_Y = 193, PC_BOX_W = GC_W - 6, PC_BOX_H = 45;
-
+// --------------------------------------------------------------------- tick
 static uint32_t hud_signature(void) {
   uint32_t h = G.s.coins;
   h = h * 131u + (uint32_t)econ_focus_item();
@@ -491,16 +498,6 @@ void ui_tick(uint32_t dt) {
   uint32_t hs = hud_signature();
   if (hs != s_hud_sig) { s_hud_sig = hs; g_dirty |= 1u; }
 
-  int away = hero_away_progress(0);
-  if (away >= 0) {
-    s_pc_acc += dt;
-    int sig = pc_hero_x(away) * 4 + pc_frame() + 1;
-    if (sig != s_pc_sig) { s_pc_sig = (int16_t)sig; mark_rows(192, 48); }
-  } else if (s_pc_sig != -1) {
-    s_pc_sig = -1;
-    mark_rows(192, 48);
-  }
-
   // network status lines: first 90 s after boot, and whenever WiFi is down; they alternate
   // with the goal / quest band every 5 s (design 6.6)
   int want = g_since_init < 90000 || (g_status[0][0] == 'W');
@@ -528,56 +525,49 @@ void ui_tick(uint32_t dt) {
   if (s_card) {
     int need = s_card_dirty;
     s_card_dirty = 0;
-    g_dirty &= ~CARD_MASK;
+    unmark_strips(CARD_MASK);
     if (need) g_dirty |= CARD_MASK;
   }
 }
 
 // ------------------------------------------------------------------ drawing
-static void draw_frame(uint16_t* out, int y0) {
-  fill_rect(out, y0, PC_BOX_X, PC_BOX_Y, PC_BOX_W, PC_BOX_H, g_ui[P_WHITE]);
-  fill_rect(out, y0, PC_BOX_X + 2, PC_BOX_Y + 2, PC_BOX_W - 4, PC_BOX_H - 4, g_ui[P_OUTLINE]);
+// Text in the middle letters, 16 px high, squeezed a little when it is wider than room. Network names may hold characters that these letters do
+// not have: such a text is shown in the old 5x7 font at double size.
+static int plain(const char* s, int n) { for (int i = 0; i < n && s[i]; i++) if (!gfx_has_letter(s[i])) return 0; return 1; }
+static int txw(const char* s, int n) { int l = str_len(s); return plain(s, n) ? gfx_text_w(s, n, 0) : (l < n ? l : n) * 12; }
+static void tx(uint16_t* out, int y0, int x, int y, const char* s, int n, uint16_t c, int room) {
+  if (plain(s, n)) gfx_text_fit(out, y0, x, y, s, n, c, room); else draw_text_n(out, y0, x, y + 1, s, n, c, 2);
 }
+static void txc(uint16_t* out, int y0, int y, const char* s, uint16_t c) {      // centred on the screen
+  int n = str_len(s), w = txw(s, n);
+  if (w > GC_W - 8 && plain(s, n)) w -= n;
+  int x = (GC_W - w) / 2;
+  tx(out, y0, x < 2 ? 2 : x, y, s, n, c, GC_W - 8);
+}
+static int num(uint16_t* out, int y0, int x, const char* s, uint16_t c) { return gfx_text(out, y0, x, 1, s, 9, c, 0); }
 
-static void draw_postcard(uint16_t* out, int y0, int progress) {
-  const int bx = PC_BOX_X, by = PC_BOX_Y;
-  draw_frame(out, y0);
-  int place = 0;
-  hero_away_progress(&place);
-  char title[20] = "QUEST: ";
-  str_copy(title + 7, hero_place_name(place), 12);
-  draw_text(out, y0, bx + 6, by + 4, title, g_ui[P_YELLOW], 1, 0);
-  // dotted track with the hero walking along it, the place at the right end
-  for (int x = 24; x <= 208; x += 4) fill_rect(out, y0, x + 8, by + 27, 2, 2, g_ui[P_GREY]);
-  blit_sprite(out, y0, 212, by + 11, GC_TILES(hero_place_icon(place)), 0, 0, g_ui);
-  int heading_right = progress < 128;
-  static const uint8_t cycle[4] = {0, 1, 0, 2};
-  blit_sprite(out, y0, pc_hero_x(progress), by + 11, GC_CHARS(HERO_CELL_BASE[DIR_LEFT] + cycle[pc_frame()]),
-              heading_right, 0, g_ui);
-  const char* line = progress < 85 ? "ON THE ROAD" : (progress < 170 ? "FIGHTING SLIMES!" : "HEADING HOME");
-  draw_text(out, y0, bx + 6, by + 29, line, g_ui[P_WHITE], 2, 0);
+static void clock_text(char* t) {
+  str_copy(t, "--:--", 6);
+  if (!g_clock_valid) return;
+  t[0] = (char)('0' + g_hour / 10); t[1] = (char)('0' + g_hour % 10);
+  t[3] = (char)('0' + g_min / 10); t[4] = (char)('0' + g_min % 10);
 }
 
 static void draw_hud(uint16_t* out, int y0) {
-  darken_rect(out, y0, 0, 0, GC_W, 16);
+  fill_rect(out, y0, 0, 0, GC_W, 16, 0);
   char buf[12];
   // R5: every item sits right after the one before it, so the bar adapts to the real number of digits
   // (gold up to 999, the focus item up to 255, a temperature of two or three characters).
-  int x = 0;
-  blit_sprite(out, y0, 0, 0, GC_ITEMS(I_COIN), 0, 0, g_ui);
-  uint32_t coins = G.s.coins > 999 ? 999u : G.s.coins;
-  fmt_uint(buf, coins);
-  draw_text(out, y0, 17, 1, buf, g_ui[P_YELLOW], 2, 0);
-  x = 17 + str_len(buf) * 12 + 2;
-  // focus item (what the goal or quest needs)
-  int fi = econ_focus_item();
+  gfx_icon(out, y0, 0, 0, I_COIN);
+  fmt_uint(buf, G.s.coins > 999 ? 999u : G.s.coins);
+  int x = num(out, y0, 17, buf, g_ui[P_YELLOW]) + 2;
+  int fi = econ_focus_item();                       // focus item (what the goal or quest needs)
   if (fi < 0 || fi >= GQ_ITEM_COUNT) fi = 0;
-  blit_sprite(out, y0, x, 0, GC_ITEMS(item_icon(fi)), 0, 0, g_ui);
+  gfx_icon(out, y0, x, 0, item_icon(fi));
   fmt_uint(buf, G.s.inv[fi]);
-  draw_text(out, y0, x + 17, 1, buf, g_ui[P_WHITE], 2, 0);
-  x += 17 + str_len(buf) * 12 + 1;
+  x = num(out, y0, x + 17, buf, 0xFFFF) + 1;
   // R6 order: left gold, wood, spacer, season; right (from the right) clock, spacer, temperature with its icon.
-  // The spacers are 10 px when there is room and shrink to 2 px when gold, wood and temperature are all at their widest.
+  // The spacers are 12 px when there is room and shrink to 2 px when gold, wood and temperature are all at their widest.
   int w = cal_weather_shown();
   if (w < 0 || w >= GQ_W_COUNT) w = 0;
   int tv = 0, tf = 0;
@@ -590,23 +580,20 @@ static void draw_hud(uint16_t* out, int y0) {
     if (tv < 0) { tb[tn++] = '-'; tv = -tv; }
     fmt_uint(tb + tn, (uint32_t)tv);
     tn = str_len(tb);
-    rw = 17 + tn * 12 + 1 + 8;                      // icon, number, degree mark, unit letter
+    rw = 17 + gfx_text_w(tb, tn, 0) + 1 + 6;        // icon, number, degree mark, unit letter
   }
-  const int CLK_X = GC_W - 54 - 2;
-  const int sw = live ? 24 : 36;                    // season block width (scale 2 live, 3 simulated)
+  const int CLK_X = GC_W - 58 - 1, sw = 17;          // the clock is 58 px wide, the season block 17
   int sp = (CLK_X - x - sw - rw) / 2;               // x is the end of the wood count here
-  if (sp > 10) sp = 10;
+  if (sp > 12) sp = 12;
   if (sp < 2) sp = 2;
   const int sx = x + sp;                            // x of the season block
   if (live) {
     const int ix = CLK_X - sp - rw;                 // x of the weather icon
     int icon = 40 + w;
     if (w == GQ_W_CLEAR && (G.live_flags & GC_WXF_NIGHT)) icon = 47;   // moon
-    blit_sprite(out, y0, ix, 0, GC_ITEMS(icon), 0, 0, g_ui);
-    uint16_t tc = (G.live_flags & GC_WXF_STALE) ? g_ui[P_GREY] : g_ui[P_WHITE];
-    const int tx = ix + 17;
-    draw_text(out, y0, tx, 1, tb, tc, 2, 0);
-    const int dx = tx + tn * 12 + 1;                // 3x3 hollow degree square
+    gfx_icon(out, y0, ix, 0, icon);
+    uint16_t tc = (G.live_flags & GC_WXF_STALE) ? g_ui[P_GREY] : 0xFFFF;
+    const int dx = num(out, y0, ix + 17, tb, tc) + 1;                // 3x3 hollow degree square
     fill_rect(out, y0, dx, 1, 3, 1, tc);
     fill_rect(out, y0, dx, 3, 3, 1, tc);
     fill_rect(out, y0, dx, 2, 1, 1, tc);
@@ -615,91 +602,53 @@ static void draw_hud(uint16_t* out, int y0) {
   }
   int se = cal_season() & 3;
   if (live && G.net == GC_NET_OFFLINE) {
-    draw_text(out, y0, sx, 1, "!", g_ui[12], 2, 0);   // the red "!" replaces the season block
+    gfx_text(out, y0, sx + 5, 1, "!", 1, g_ui[12], 0);   // the red "!" replaces the season block
   } else {
-    draw_text_n(out, y0, sx, 0, SEASON_ABBR[se], live ? 2 : 3, g_ui[P_WHITE], 1);   // SP SU AU WI when live
+    draw_text(out, y0, sx, 0, SEASON_ABBR[se], 0xFFFF, 1, 0);
     buf[0] = 'D'; buf[1] = (char)('0' + cal_day_of_season() % 10); buf[2] = 0;
-    draw_text(out, y0, sx, 8, buf, g_ui[P_GREY], 1, 0);
+    draw_text(out, y0, sx + 3, 8, buf, g_ui[P_GREY], 1, 0);
     // red "!" only while the station link is down
-    if (G.net == GC_NET_OFFLINE) draw_text(out, y0, sx - 12, 1, "!", g_ui[12], 2, 0);
+    if (G.net == GC_NET_OFFLINE) gfx_text(out, y0, sx - 9, 1, "!", 1, g_ui[12], 0);
   }
-  // clock HH:MM with a narrow colon (54 px instead of 60), right aligned
-  char t[6] = {'-', '-', ':', '-', '-', 0};
-  if (g_clock_valid) {
-    t[0] = (char)('0' + g_hour / 10); t[1] = (char)('0' + g_hour % 10);
-    t[3] = (char)('0' + g_min / 10); t[4] = (char)('0' + g_min % 10);
-  }
-  const int cx = GC_W - 54 - 2;
-  const uint16_t cc = G.clock_approx ? g_ui[P_GREY] : g_ui[P_WHITE];
-  draw_text_n(out, y0, cx, 1, t, 2, cc, 2);
-  draw_text_n(out, y0, cx + 21, 1, t + 2, 1, cc, 2);
-  draw_text_n(out, y0, cx + 30, 1, t + 3, 2, cc, 2);
+  char t[6];
+  clock_text(t);
+  gfx_text(out, y0, CLK_X, 1, t, 5, G.clock_approx ? g_ui[P_GREY] : 0xFFFF, 1);
 }
 
 static void draw_dialogue(uint16_t* out, int y0) {
-  const int bx = 3, by = 193;
-  draw_frame(out, y0);
-  draw_text(out, y0, bx + 6, by + 4, D.name, g_ui[P_YELLOW], 1, 0);
+  fill_rect(out, y0, 0, y0, GC_W, GC_STRIP_H, 0);
+  fill_rect(out, y0, 3, 192, GC_W - 6, 2, g_ui[P_YELLOW]);          // a thin gold frame with cut corners
+  fill_rect(out, y0, 3, 238, GC_W - 6, 2, g_ui[P_YELLOW]);
+  fill_rect(out, y0, 1, 194, 2, 44, g_ui[P_YELLOW]);
+  fill_rect(out, y0, GC_W - 3, 194, 2, 44, g_ui[P_YELLOW]);
+  gfx_text(out, y0, DLG_X, 194, D.name, 8, g_ui[P_YELLOW], 0);
   // text: up to two lines split at '|'
-  int split = -1;
-  for (int i = 0; i < D.len; i++) if (D.text[i] == '|') { split = i; break; }
-  int l1 = split < 0 ? D.len : split;
-  int shown1 = D.shown < l1 ? D.shown : l1;
-  draw_text_n(out, y0, bx + 6, by + 13, D.text, shown1, g_ui[P_WHITE], 2);
-  if (split >= 0 && D.shown > split + 1)
-    draw_text_n(out, y0, bx + 6, by + 29, D.text + split + 1, D.shown - split - 1, g_ui[P_WHITE], 2);
+  int sp = d_split();
+  const char* two = D.text + sp + 1;
+  gfx_text_fit(out, y0, DLG_X, 208, D.text, imin(D.shown, sp), 0xFFFF, d_room(D.text, sp));
+  if (D.shown > sp + 1) gfx_text_fit(out, y0, DLG_X, 222, two, D.shown - sp - 1, 0xFFFF, d_room(two, D.len - sp - 1));
 }
 
 static void draw_band(uint16_t* out, int y0) {
-  fill_rect(out, y0, 0, y0, GC_W, 16, g_ui[P_OUTLINE]);
-  if (s_show_status && g_status[g_status_idx][0]) {
-    const char* s = g_status[g_status_idx];
-    int x = (GC_W - str_len(s) * 12) / 2;
-    if (x < 2) x = 2;
-    draw_text(out, y0, x, y0, s, g_ui[P_WHITE], 2, 0);
-    return;
-  }
-  if (!s_b_text[0]) return;
-  int len = str_len(s_b_text);
-  if (len > 18) len = 18;
-  if (s_b_has_icon) {
-    blit_sprite(out, y0, 0, y0, GC_ITEMS(s_b_icon), 0, 0, g_ui);
-    draw_text_n(out, y0, 20, y0, s_b_text, len, g_ui[P_WHITE], 2);
-    return;
-  }
-  int x = (GC_W - len * 12) / 2;
+  fill_rect(out, y0, 0, y0, GC_W, 16, 0);
+  if (s_show_status && g_status[g_status_idx][0]) { txc(out, y0, y0, g_status[g_status_idx], 0xFFFF); return; }
+  if (!s_b_has_icon) { txc(out, y0, y0, s_b_text, 0xFFFF); return; }
+  int x = (GC_W - 20 - txw(s_b_text, 24)) / 2;
   if (x < 2) x = 2;
-  draw_text_n(out, y0, x, y0, s_b_text, len, g_ui[P_WHITE], 2);
+  gfx_icon(out, y0, x, y0, s_b_icon);
+  tx(out, y0, x + 20, y0, s_b_text, 24, g_ui[P_YELLOW], GC_W - x - 22);
 }
 
 // ---- cards
-// Text clipped to the card interior (x 12..227).
-static void ct(uint16_t* out, int y0, int x, int y, const char* s, uint16_t c, int scale) {
-  int n = (228 - x + scale) / (6 * scale);
-  if (n <= 0) return;
-  int len = str_len(s);
-  draw_text_n(out, y0, x, y, s, len < n ? len : n, c, scale);
-}
+static void ct(uint16_t* out, int y0, int x, int y, const char* s, uint16_t c) { tx(out, y0, x, y, s, 40, c, 228 - x); }
 
-static void ctc(uint16_t* out, int y0, int y, const char* s, uint16_t c, int scale) {
-  int w = str_len(s) * 6 * scale - scale;
-  int x = CARD_X + (CARD_W - w) / 2;
-  if (x < 12) x = 12;
-  ct(out, y0, x, y, s, c, scale);
-}
-
-// Two lines of at most 18 characters at scale 2, broken at a space where possible.
+// Two lines, broken at a space where possible.
 static void cwrap(uint16_t* out, int y0, int y, const char* s, uint16_t c) {
   int len = str_len(s), cut = len;
-  if (len > 18) {
-    cut = 18;
-    for (int i = 18; i > 4; i--) if (s[i] == ' ') { cut = i; break; }
-  }
-  draw_text_n(out, y0, 12, y, s, imin(cut, 18), c, 2);
-  if (cut < len) {
-    int off = cut + (s[cut] == ' ' ? 1 : 0);
-    draw_text_n(out, y0, 12, y + 18, s + off, imin(len - off, 18), c, 2);
-  }
+  while (cut > 1 && gfx_text_w(s, cut, 0) > 214) cut--;
+  if (cut < len) for (int i = cut; i > 4; i--) if (s[i] == ' ') { cut = i; break; }
+  gfx_text(out, y0, 14, y, s, cut, c, 0);
+  if (cut < len) ct(out, y0, 14, y + 18, s + cut + (s[cut] == ' '), c);
 }
 
 static void chud_heart(uint16_t* out, int y0, int x, int y, uint16_t c) {
@@ -712,13 +661,10 @@ static void chud_heart(uint16_t* out, int y0, int x, int y, uint16_t c) {
 }
 
 static void card_clock(uint16_t* out, int y0) {
-  char t[6] = {'-', '-', ':', '-', '-', 0};
-  if (g_clock_valid) {
-    t[0] = (char)('0' + g_hour / 10); t[1] = (char)('0' + g_hour % 10);
-    t[3] = (char)('0' + g_min / 10); t[4] = (char)('0' + g_min % 10);
-  }
-  uint16_t white = g_ui[P_WHITE], grey = g_ui[P_GREY];
-  draw_text(out, y0, 30, 44, t, G.clock_approx ? grey : white, 6, 0);
+  char t[6];
+  clock_text(t);
+  uint16_t white = 0xFFFF, grey = g_ui[P_GREY];
+  gfx_big(out, y0, 33, 45, t, G.clock_approx ? grey : white, 3);
   char b[24];
   if (G.year > 0) {
     int n = str_cat(b, 0, WDAY_NAME[G.wday % 7], 24);
@@ -728,20 +674,20 @@ static void card_clock(uint16_t* out, int y0) {
     n = str_cat(b, n, d, 24);
     n = str_cat(b, n, " ", 24);
     str_cat(b, n, MONTH_NAME[(G.month + 11) % 12], 24);
-    ctc(out, y0, 98, b, white, 2);
+    txc(out, y0, 98, b, white);
   } else {
-    ctc(out, y0, 98, "DATE UNKNOWN", grey, 2);
+    txc(out, y0, 98, "DATE UNKNOWN", grey);
   }
   int n = str_cat(b, 0, SEASON_NAME[cal_season() & 3], 24);
   n = str_cat(b, n, " DAY ", 24);
   char d[8];
   fmt_uint(d, (uint32_t)cal_day_of_season());
   str_cat(b, n, d, 24);
-  ctc(out, y0, 118, b, g_ui[P_YELLOW], 2);
+  txc(out, y0, 118, b, g_ui[P_YELLOW]);
   n = str_cat(b, 0, "YEAR ", 24);
   fmt_uint(d, (uint32_t)cal_year());
   str_cat(b, n, d, 24);
-  ctc(out, y0, 136, b, white, 2);
+  txc(out, y0, 136, b, white);
   int w = cal_weather_shown();
   if (w < 0 || w >= GQ_W_COUNT) w = 0;
   char wl[16];
@@ -760,34 +706,34 @@ static void card_clock(uint16_t* out, int y0) {
     str_cat(wl, wn, tf ? "F" : "C", 16);
     if (w == GQ_W_CLEAR && (G.live_flags & GC_WXF_NIGHT)) icon = 47;
   }
-  int tw = 22 + str_len(wl) * 12;
+  int tw = 22 + txw(wl, 16);
   int x = CARD_X + (CARD_W - tw) / 2;
   if (x < 12) x = 12;
-  blit_sprite(out, y0, x, 156, GC_ITEMS(icon), 0, 0, g_ui);
-  ct(out, y0, x + 22, 157, wl, white, 2);
-  if (G.clock_approx) ctc(out, y0, 186, "CLOCK NOT SYNCED YET", grey, 1);
+  gfx_icon(out, y0, x, 156, icon);
+  ct(out, y0, x + 22, 157, wl, white);
+  if (G.clock_approx) txc(out, y0, 186, "CLOCK NOT SYNCED YET", grey);
 }
 
 static void card_pack(uint16_t* out, int y0) {
-  uint16_t white = g_ui[P_WHITE], yellow = g_ui[P_YELLOW];
-  ct(out, y0, 14, 37, "PACK", yellow, 2);
+  uint16_t white = 0xFFFF, yellow = g_ui[P_YELLOW];
+  ct(out, y0, 14, 37, "PACK", yellow);
   char b[12];
   for (int i = 0; i < 12; i++) {
     int item = GC_RD8(&PACK_ITEMS[i]);
     int x = 14 + (i & 3) * 54, y = 58 + (i >> 2) * 28;
-    blit_sprite(out, y0, x, y, GC_ITEMS(item_icon(item)), 0, 0, g_ui);
+    gfx_icon(out, y0, x, y, item_icon(item));
     uint32_t c = G.s.inv[item] > 99 ? 99u : G.s.inv[item];
     fmt_uint(b, c);
-    ct(out, y0, x + 18, y + 1, b, c ? white : g_ui[P_GREY], 2);
+    ct(out, y0, x + 18, y + 1, b, c ? white : g_ui[P_GREY]);
   }
   char t[24];
   int num = 0, den = 0;
   if (goal_text(t, 24, &num, &den)) {
-    ct(out, y0, 14, 142, t, yellow, 2);
+    ct(out, y0, 14, 142, t, yellow);
     fill_rect(out, y0, 14, 160, 200, 8, g_ui[P_OUTLINE]);
     if (den > 0) fill_rect(out, y0, 14, 160, 200 * num / den, 8, yellow);
   } else {
-    ct(out, y0, 14, 142, "ALL GOALS DONE", yellow, 2);
+    ct(out, y0, 14, 142, "ALL GOALS DONE", yellow);
   }
   int n = str_cat(t, 0, "COINS ", 24);
   fmt_uint(b, G.s.coins > 999 ? 999u : G.s.coins);
@@ -796,12 +742,12 @@ static void card_pack(uint16_t* out, int y0) {
   int cap = econ_coin_cap();
   fmt_uint(b, (uint32_t)(cap < 0 ? 0 : (cap > 999 ? 999 : cap)));
   str_cat(t, n, b, 24);
-  ct(out, y0, 14, 178, t, white, 2);
+  ct(out, y0, 14, 178, t, white);
 }
 
 static void card_quest(uint16_t* out, int y0) {
-  uint16_t white = g_ui[P_WHITE], yellow = g_ui[P_YELLOW], grey = g_ui[P_GREY];
-  ct(out, y0, 14, 37, "QUEST", yellow, 2);
+  uint16_t white = 0xFFFF, yellow = g_ui[P_YELLOW], grey = g_ui[P_GREY];
+  ct(out, y0, 14, 37, "QUEST", yellow);
   for (int i = 0; i < 6; i++) {
     int x = 14 + i * 20;
     fill_rect(out, y0, x, 58, 14, 8, grey);
@@ -820,17 +766,17 @@ static void card_quest(uint16_t* out, int y0) {
       char g[24];
       int n = str_cat(g, 0, "TALK TO ", 24);
       str_cat(g, n, gq_npc_name(need.npc), 24);
-      ct(out, y0, 14, 178, g, grey, 2);
+      ct(out, y0, 14, 178, g, grey);
     }
   } else {
-    ct(out, y0, 12, 74, "NO QUEST ACTIVE", white, 2);
-    ct(out, y0, 12, 92, "THE HERO RESTS", grey, 2);
+    ct(out, y0, 12, 74, "NO QUEST ACTIVE", white);
+    ct(out, y0, 12, 92, "THE HERO RESTS", grey);
   }
 }
 
 static void card_village(uint16_t* out, int y0) {
-  uint16_t white = g_ui[P_WHITE], yellow = g_ui[P_YELLOW];
-  ct(out, y0, 14, 37, "VILLAGE", yellow, 2);
+  uint16_t white = 0xFFFF, yellow = g_ui[P_YELLOW];
+  ct(out, y0, 14, 37, "VILLAGE", yellow);
   char b[24], d[12];
   int n, pc = 0, ac = 0;
   for (int i = 0; i < 10; i++) pc += (G.s.projects >> i) & 1;
@@ -838,29 +784,29 @@ static void card_village(uint16_t* out, int y0) {
   n = str_cat(b, 0, "PROJECTS ", 24);
   fmt_uint(d, (uint32_t)pc); n = str_cat(b, n, d, 24);
   str_cat(b, n, "/10", 24);
-  ct(out, y0, 14, 54, b, white, 2);
+  ct(out, y0, 14, 54, b, white);
   n = str_cat(b, 0, "STARS ", 24);
   fmt_uint(d, G.s.stars > 999 ? 999u : G.s.stars); str_cat(b, n, d, 24);
-  ct(out, y0, 14, 70, b, white, 2);
+  ct(out, y0, 14, 70, b, white);
   n = str_cat(b, 0, "ACH ", 24);
   fmt_uint(d, (uint32_t)ac); n = str_cat(b, n, d, 24);
   str_cat(b, n, "/24", 24);
-  ct(out, y0, 14, 86, b, white, 2);
+  ct(out, y0, 14, 86, b, white);
   n = str_cat(b, 0, "DAY ", 24);
   fmt_uint(d, G.s.day); n = str_cat(b, n, d, 24);
   n = str_cat(b, n, " Y", 24);
   fmt_uint(d, (uint32_t)cal_year()); str_cat(b, n, d, 24);
-  ct(out, y0, 14, 102, b, white, 2);
+  ct(out, y0, 14, 102, b, white);
   n = str_cat(b, 0, "EARNED ", 24);
   fmt_compact(d, G.s.earned_total); str_cat(b, n, d, 24);
-  ct(out, y0, 14, 118, b, yellow, 2);
+  ct(out, y0, 14, 118, b, yellow);
   for (int i = 1; i < GQ_NPC_COUNT; i++) {
     int cx = 14 + ((i - 1) % 3) * 72, cy = 140 + ((i - 1) / 3) * 22;
-    if (cy + 16 <= y0 || cy >= y0 + GC_STRIP_H) continue;
-    ct(out, y0, cx, cy, gq_npc_name(i), g_ui[P_WHITE], 1);
+    if (cy + 20 <= y0 || cy - 3 >= y0 + GC_STRIP_H) continue;
+    gfx_text_fit(out, y0, cx, cy - 3, gq_npc_name(i), 8, white, 66);
     int hearts = G.s.friend_[i] / 25;
     for (int h = 0; h < 4; h++)
-      chud_heart(out, y0, cx + h * 9, cy + 9, h < hearts ? g_ui[12] : g_ui[P_GREY]);
+      chud_heart(out, y0, cx + h * 9, cy + 12, h < hearts ? g_ui[12] : g_ui[P_GREY]);
   }
 }
 
@@ -883,8 +829,6 @@ void ui_render(int s, uint16_t* out) {
   if (ui_card_covers(s)) { draw_card(out, y0); return; }
   if (s_card && (s == 1 || s == 13)) darken_rect(out, y0, 0, y0, GC_W, GC_STRIP_H);
   if (s == 0) draw_hud(out, y0);
-  int away = hero_away_progress(0);
-  if (away >= 0 && s >= 12) draw_postcard(out, y0, away);
   else if (D.active && s >= 12) draw_dialogue(out, y0);
   else if (s == GC_ROWS - 1) draw_band(out, y0);
 }

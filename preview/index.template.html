@@ -281,7 +281,7 @@ textarea { width: 100%; box-sizing: border-box; height: 5.2em; font-family: var(
       </details>
       <div class="group">
         <h2>Display bus</h2>
-        <label class="check"><input id="show-dirty" type="checkbox"> Highlight strips sent this frame</label>
+        <label class="check"><input id="show-dirty" type="checkbox"> Highlight blocks sent this frame</label>
         <dl class="stats">
           <dt>Strips sent / frame</dt><dd id="st-strips">0.0</dd>
           <dt>Bytes / frame</dt><dd id="st-bytes">0</dd>
@@ -309,7 +309,7 @@ textarea { width: 100%; box-sizing: border-box; height: 5.2em; font-family: var(
   $("wasm-size").textContent = (bytes.length / 1024).toFixed(1) + " KB wasm";
 
   let ex, mem, scene = 0, speed = 1, last = performance.now();
-  let stripHist = [], flash = new Array(15).fill(0);
+  let stripHist = [], flash = new Array(150).fill(0);
 
   function setStatus(line, text) {
     const buf = new Uint8Array(mem.buffer, ex.text_ptr(), 64);
@@ -390,13 +390,17 @@ textarea { width: 100%; box-sizing: border-box; height: 5.2em; font-family: var(
 
     const mask = ex.dirty();
     let n = 0;
-    for (let s = 0; s < 15; s++) if (mask & (1 << s)) { blit(s); n++; flash[s] = 6; }
+    for (let s = 0; s < 15; s++) if (mask & (1 << s)) {      // the clock sends blocks of 24 columns; n counts them in whole strips
+      blit(s);
+      const cols = ex.dirty_cols(s);
+      for (let c = 0; c < 10; c++) if (cols & (1 << c)) { n += 0.1; flash[s * 10 + c] = 6; }
+    }
     ex.clear_dirty();
     if (n) lcd.putImageData(img, 0, 0);
 
     stripHist.push(n); if (stripHist.length > 60) stripHist.shift();
     const avg = stripHist.reduce((a, b) => a + b, 0) / stripHist.length;
-    const ms = Math.max(4, avg * 2.8 + 2);
+    const ms = Math.max(33, avg * 7 + 4);                 // drawing and sending, estimated; the clock stops at 30
     const est = Math.min(60, 1000 / ms);
     fpsAcc += dt; fpsFrames++;
     if (fpsAcc > 500) {
@@ -411,10 +415,10 @@ textarea { width: 100%; box-sizing: border-box; height: 5.2em; font-family: var(
 
     ov.clearRect(0, 0, 240, 240);
     if ($("show-dirty").checked) {
-      for (let s = 0; s < 15; s++) if (flash[s] > 0) {
-        ov.fillStyle = `rgba(232,154,60,${0.08 * flash[s]})`;
-        ov.fillRect(0, s * 16, 240, 16);
-        flash[s]--;
+      for (let b = 0; b < 150; b++) if (flash[b] > 0) {
+        ov.fillStyle = `rgba(232,154,60,${0.08 * flash[b]})`;
+        ov.fillRect(b % 10 * 24, Math.floor(b / 10) * 16, 24, 16);
+        flash[b]--;
       }
     }
     requestAnimationFrame(frame);

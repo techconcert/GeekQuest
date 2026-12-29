@@ -1,5 +1,6 @@
 // Host smoke test for the game core: runs every scene for hours of simulated
-// time under AddressSanitizer/UBSan, rendering every strip each frame.
+// time under AddressSanitizer/UBSan, rendering what is marked each frame, as
+// firmware/main.cpp does (blocks of 24 columns), and every strip now and then.
 // Catches out-of-bounds writes and crashes before they can reach the clock.
 #include <cstdio>
 #include <cstdlib>
@@ -28,15 +29,21 @@ int main() {
         int mins = (int)((t / 1000ULL * 24 / 60) % 1440);  // a full day per simulated hour
         gc_set_clock(mins / 60, mins % 60, f > 100);
         gc_set_fps((f * 13) % 400);
-        uint32_t mask = gc_dirty_mask();
-        gc_clear_dirty();
         for (int s = 0; s < GC_ROWS; s++) {
-          if (!(mask & (1u << s)) && f % 97) continue;
-          for (int i = GC_STRIP_PIXELS; i < GC_STRIP_PIXELS + 64; i++) strip[i] = 0xBEEF;
-          gc_render_strip(s, strip);
-          for (int i = GC_STRIP_PIXELS; i < GC_STRIP_PIXELS + 64; i++)
-            if (strip[i] != 0xBEEF) { printf("FAIL: strip overrun scene %d\n", sc); return 1; }
+          uint32_t todo = f % 97 ? gc_dirty_cols(s) : (1u << GC_BLOCKS) - 1;
+          while (todo) {
+            int a = 0;
+            while (!((todo >> a) & 1)) a++;
+            int e = a + 1;
+            while ((todo >> e) & 3) e++;
+            todo &= ~(((1u << (e - a)) - 1) << a);
+            for (int i = GC_STRIP_PIXELS; i < GC_STRIP_PIXELS + 64; i++) strip[i] = 0xBEEF;
+            gc_render_part(s, strip, a * GC_BLOCK, e * GC_BLOCK);
+            for (int i = GC_STRIP_PIXELS; i < GC_STRIP_PIXELS + 64; i++)
+              if (strip[i] != 0xBEEF) { printf("FAIL: strip overrun scene %d\n", sc); return 1; }
+          }
         }
+        gc_clear_dirty();
       }
     }
     printf("scene %d ok\n", sc);

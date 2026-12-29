@@ -17,6 +17,7 @@ __attribute__((export_name("set_status"))) void w_status(int line) { gc_set_stat
 __attribute__((export_name("set_depth"))) void w_depth(int d) { gc_set_depth(d); }
 __attribute__((export_name("set_fps"))) void w_fps(int f) { gc_set_fps(f); }
 __attribute__((export_name("dirty"))) uint32_t w_dirty(void) { return gc_dirty_mask(); }
+__attribute__((export_name("dirty_cols"))) uint32_t w_dirty_cols(int s) { return gc_dirty_cols(s); }
 __attribute__((export_name("clear_dirty"))) void w_clear(void) { gc_clear_dirty(); }
 __attribute__((export_name("query"))) int w_query(int key) { return (int)gc_query(key); }
 __attribute__((export_name("debug"))) void w_debug(int cmd, int arg) { gc_debug(cmd, arg); }
