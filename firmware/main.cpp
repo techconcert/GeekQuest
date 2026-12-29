@@ -127,19 +127,28 @@ void loop() {
 
   if (now - s_lastStatus > 1000) { s_lastStatus = now; updateStatus(); }
 
-  uint32_t mask = gc_dirty_mask();
-  gc_clear_dirty();
-  if (screenOff) { delay(50); return; }
+  if (screenOff) { gc_clear_dirty(); delay(50); return; }
   static bool firstFrame = true;
+  // RECOVERY-CHANGE (r16): only the dirty 24 px blocks of a strip are drawn and sent. Runs of blocks with at most one clean block
+  // between them are joined.
   for (int s = 0; s < GC_ROWS; s++) {
-    if (!(mask & (1u << s))) continue;
-    if (firstFrame) safety::stage(6);
-    safety::tickMarker(11);              // RECOVERY-CHANGE (chunk1): stage 11 = render
-    gc_render_strip(s, s_strip);
-    if (firstFrame) safety::stage(7);
-    lcd::pushRows(s * GC_STRIP_H, GC_STRIP_H, s_strip);
-    if (firstFrame) safety::stage(8);
+    uint32_t todo = gc_dirty_cols(s);
+    while (todo) {
+      int a = 0;
+      while (!((todo >> a) & 1)) a++;
+      int e = a + 1;
+      while ((todo >> e) & 3) e++;
+      if (firstFrame) safety::stage(6);
+      safety::tickMarker(11);            // RECOVERY-CHANGE (chunk1): stage 11 = render
+      gc_render_part(s, s_strip, a * GC_BLOCK, e * GC_BLOCK);
+      if (firstFrame) safety::stage(7);
+      if (e - a == GC_BLOCKS) lcd::pushRows(s * GC_STRIP_H, GC_STRIP_H, s_strip);
+      else lcd::pushRect(a * GC_BLOCK, s * GC_STRIP_H, (e - a) * GC_BLOCK, GC_STRIP_H, s_strip + a * GC_BLOCK);
+      if (firstFrame) safety::stage(8);
+      todo &= ~(((1u << (e - a)) - 1) << a);
+    }
   }
+  gc_clear_dirty();
   if (firstFrame) { firstFrame = false; safety::stage(9); }
   else safety::tickMarker(9);            // RECOVERY-CHANGE (chunk1): stage 9 = frame done
 

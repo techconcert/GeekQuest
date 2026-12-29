@@ -100,7 +100,7 @@ static inline int chan(int v, int maxv, int wash, int k, int tint) {
 int look_channel(int v, int maxv, int c, int warm, int level, int indoor) {
   int t = c == 0 ? g_tr : (c == 1 ? g_tg : g_tb), w = c == 0 ? (g_wash_rgb >> 11) & 31 : (c == 1 ? (g_wash_rgb >> 5) & 63 : g_wash_rgb & 31);
   if (t < 0) t = 0;
-  if (indoor == 1) t = (t + 2 * 210) / 3; else if (indoor) t = (t + 256) >> 1;
+  if (indoor == 1) t = (t + 4 * 214) / 5; else if (indoor) t = (t + 256) >> 1;
   if (warm > t) t += (warm - t) * level / 3;
   return chan(v, maxv, w, indoor ? 0 : g_wash_k, t);
 }
@@ -377,6 +377,7 @@ extern "C" void gc_set_clock(int hour, int minute, int valid) {
   if (hour != g_hour || minute != g_min || valid != g_clock_valid) {
     g_hour = hour; g_min = minute; g_clock_valid = valid;
     g_dirty |= 1u;
+    ui_clock_changed();
   }
 }
 

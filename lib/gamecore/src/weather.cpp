@@ -141,7 +141,7 @@ void weather_render(int strip, uint16_t* out) {
       for (int k = 0; k < 11; k++) if (k != 0 && k != 3) put(out, y0, x + (k & 3), y + (k >> 2), c);
     } else {
       int r = (white >> 11) & 31, g = (white >> 5) & 63, b = white & 31;
-      uint16_t rain = (uint16_t)(((r * 3 / 5) << 11) | ((g * 7 / 8) << 5) | b);   // light blue, follows the day tint
+      uint16_t rain = (uint16_t)(((r * 4 / 5) << 11) | ((g * 15 / 16) << 5) | b);   // light blue, follows the day tint
       for (int k = 0; k < 4; k++) put(out, y0, x, y + k, rain);
     }
   }

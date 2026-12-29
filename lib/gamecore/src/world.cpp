@@ -401,6 +401,7 @@ void world_build_area(int area) {
     }
   apply_dyn();
   recompute_walk();
+  s_nops = 0;                                    // nobody is drawn until the next tick has placed them
   gfx_map_changed(area);
 }
 
@@ -455,6 +456,7 @@ int world_next_hop(int from, int to) {
 }
 
 // ------------------------------------------------------- dynamic objects
+static int mark_objects(int a, int b);
 static void mark_object(int tx, int ty) { mark_rect(tx * 16 - 8, ty * 16 - 20, 32, 40); }
 
 void world_obj_change(int tx, int ty, int now, int regrow_s) {
@@ -582,7 +584,7 @@ static void transition_tick(uint32_t dt) {
   }
 }
 
-void world_chime(void) { s_bell_ms = 6000; }
+void world_chime(void) { s_bell_ms = 6000; mark_objects(WT_BELL_BASE, WT_BELL_BASE); }
 
 // ------------------------------------------------------ sprite composition
 static int actor_ops(int i, Op* ops) {
@@ -737,7 +739,7 @@ static const uint8_t OBJ_SPR[96] GC_ROM_ATTR = {
 };
 
 // Things one walks on: they lie under everybody, whatever row he stands in.
-static int is_flat(int o) { return o == T_DOCK || o == WT_BRIDGE_V || o == WT_BRIDGE_H || o == T_BENCH || o == WT_STOOL || o == WT_BED_BOT || o == WT_SAND_SHELL || o == WT_HERB || o == WT_MUSHROOM || o == WT_CROP_0; }
+static int is_flat(int o) { return o == T_DOCK || o == WT_BRIDGE_V || o == WT_BRIDGE_H || o == T_BENCH || o == WT_STOOL || o == WT_BED_BOT || o == WT_SAND_SHELL || o == WT_HERB || o == WT_MUSHROOM || o == WT_CROP_0 || o == WT_STAIRS; }
 
 static uint32_t tile_hash(int x, int y) { uint32_t h = (uint32_t)(x * 73 + y * 151 + s_area * 31 + 7) * 2654435761u; return h >> 20; }
 
@@ -765,7 +767,7 @@ void world_draw_object(uint16_t* out, int y0, int tx, int ty) {
     case T_TREE: id = tree_sprite(tx, ty); break;
     case WT_PINE: if (gfx_season() == GQ_WINTER) id = GX_PINE_W; break;
     case T_FIRE: id += s_fire_frame; break;
-    case WT_TORCH: id += s_fire_frame; y += ty ? 1 : 13; break;
+    case WT_TORCH: if (ty == GC_ROWS - 1) return; id += s_fire_frame; y += ty ? 1 : 20; break;
     case WT_BED_BOT: y -= 16; break;
     case WT_BELL_BASE:
       put(out, y0, x, y - 16, id, 0);
@@ -789,8 +791,8 @@ static int mark_objects(int a, int b) {
       int o = g_obj[y][x];
       if (o != a && o != b) continue;
       n++;
-      if (o == WT_BELL_BASE) mark_rect(x * 16, y * 16 - 9, 16, 14);
-      else if (o == WT_TORCH) mark_rect(x * 16, y ? y * 16 - 4 : 8, 16, 22);
+      if (o == WT_BELL_BASE) mark_rect(x * 16 - 4, y * 16 - 9, 24, 28);
+      else if (o == WT_TORCH) mark_rect(x * 16, y ? y * 16 - 6 : 13, 16, 24);
       else mark_rect(x * 16 - 2, y * 16 - 14, 24, 32);
     }
   return n;
@@ -802,7 +804,7 @@ static void lights(int s) {
   for (int y = s - 5 < 0 ? 0 : s - 5; y < s + 6 && y < GC_ROWS; y++)
     for (int x = 0; x < GC_COLS; x++) {
       int o = g_obj[y][x], px = x * 16 + 8, py = y * 16 + 8;
-      if (o == WT_TORCH) gfx_light_add(px, y ? py : 22, 60, 48);
+      if (o == WT_TORCH) gfx_light_add(px, y ? py : 22, 90, 60);
       else if (o == WT_ALTAR) gfx_light_add(px, py - 6, 34, 34);
       else if (o == WT_GEM_ROCK && s_area != GQ_AREA_VILLAGE) gfx_light_add(px, py, 22, 22);
       else if (!dark) continue;
@@ -828,7 +830,7 @@ void world_render(int s, uint16_t* out) {
         else if (g == T_TUFT && gfx_season() != GQ_WINTER) put(out, y0, x + (int)(h & 7) - 3, y + (int)(h >> 3 & 7) - 3, GX_TUFT0 + (int)(h >> 6 & 1), 0);
         else if (g == WT_CAVE_EXIT) put(out, y0, x, y, GX_EXIT, 0);
       }
-      if (g == WT_WALL_IN_WINDOW) put(out, y0, x, y, GX_WINDOW, 0);
+      if (g == WT_WALL_IN_WINDOW && g_obj[ty + 1][tx] != WT_SHELF) put(out, y0, x, y, GX_WINDOW, 0);
       if (is_flat(o)) world_draw_object(out, y0, tx, ty);
     }
   int k = 0;

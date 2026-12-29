@@ -11,7 +11,7 @@ static inline int bayer(int x, int y) { return GC_RD8(&BAYER[(y & 3) * 4 + (x & 
 static inline uint16_t dark(uint16_t c) { return (uint16_t)(((c >> 1) & 0x7BEF) + ((c >> 3) & 0x18E3)); }        // 62%
 
 // ---------------------------------------------------------------- sprites
-// Rows are packed one after the other (pack_row in art/gen.py): a byte with the number of bytes that follow, then tokens. 0x0n: n clear pixels.
+// The busy ones (trees, people): rows packed one after the other (pack_row in art/gen.py): a byte with the number of bytes that follow, then tokens. 0x0n: n clear pixels.
 // 0xFn: n + 1 shadow pixels. 0x00, 0xcn: n + 5 pixels of colour c. 0xab: pixel a, then pixel b. Clear pixels at the end of a row are left out.
 static inline GxSpr spr(int id) {
   const GxSpr* p = &GX_SPR[id];
@@ -44,15 +44,64 @@ static GC_NOINLINE void span(const Pen& d, int c, int n, int v) {          // n 
   }
 }
 
+// Values of one row from sprite column c on, as runs.
+static inline void run_out(const Pen& d, uint16_t* q, int plain, int c, int n, int v) {
+  if (!v) return;
+  if (plain && v < 14) { uint16_t col = GC_RD16(&d.pal[v]); for (uint16_t *o = q + c, *stop = o + n; o < stop; o++) *o = col; }
+  else span(d, c, n, v);
+}
+
+// Range coded sprites, coded() in art/gen.py: the pixels in reading order as yes/no questions about their neighbours. No row can be skipped.
+struct Coder { const uint8_t* p; uint32_t range, code; };
+static uint8_t s_prob[65];                       // GX_PROB, in RAM
+static GC_INLINE inline int ask(Coder& k, int ctx) {
+  uint32_t bound = (k.range >> 8) * s_prob[ctx];
+  int yes = k.code < bound;
+  if (yes) k.range = bound; else { k.code -= bound; k.range -= bound; }
+  while (k.range < 1u << 24) { k.range <<= 8; k.code = k.code << 8 | GC_RD8(k.p++); }
+  return yes;
+}
+GC_HOT static void blit_coded(Pen& d, uint16_t* out, int off, int r0, int r1, int y, int plain) {
+  uint8_t line[GX_MAXW + 2];
+  int w = d.w;
+  for (int i = 0; i < w + 2; i++) line[i] = 0;
+  Coder k = {&GX_DATA[off], 0xFFFFFFFFu, 0};
+  for (int i = 0; i < 4; i++) k.code = k.code << 8 | GC_RD8(k.p++);
+  if (!s_prob[0]) for (int i = 0; i < 65; i++) s_prob[i] = GC_RD8(&GX_PROB[i]);
+  for (int r = 0; r < r1; r++) {
+    int l = 0, ll = 0, ul = 0, u = line[1];
+    d.dst = out + (y + r) * GC_W;
+    d.r = r;
+    uint16_t* q = d.dst + d.x;
+    int from = 0;                                // the run of equal pixels up to here
+    for (int x = 0; x < w; x++) {
+      int ur = line[x + 2], v;
+      if (ask(k, (l == u) | (u == ul) << 1 | (u == ur) << 2 | (u == 0) << 3 | (l == 0) << 4)) v = u;
+      else if (l != u && ask(k, 32 | (ul == u) | (l == 0) << 1 | (u == ur) << 2 | (l == ll) << 3)) v = l;
+      else if (ur != u && ur != l && ask(k, 48 | (l == 0))) v = ur;
+      else {
+        int n = 1;
+        for (int i = 0; i < 4; i++) n = n * 2 + ask(k, 49 + n);
+        v = n & 15;
+      }
+      line[x + 1] = (uint8_t)v;
+      if (v != l) { if (r >= r0) run_out(d, q, plain, from, x - from, l); from = x; }
+      ll = l; l = v; ul = u; u = ur;
+    }
+    if (r >= r0) run_out(d, q, plain, from, w - from, l);
+  }
+}
+
 GC_HOT static void blit(uint16_t* out, int y0, int bx, int y, const GxSpr& s, int flip, const uint16_t* pal, int rows) {
   int h = rows < s.h ? rows : s.h;
   if (y >= y0 + GC_STRIP_H || y + h <= y0 || bx >= g_cx1 || bx + s.w <= g_cx0) return;
   int r0 = y < y0 ? y0 - y : 0, r1 = y + h > y0 + GC_STRIP_H ? y0 + GC_STRIP_H - y : h;
   Pen d;
   d.pal = pal; d.w = s.w; d.flip = flip; d.x = bx;
+  int plain = !flip && bx >= g_cx0 && bx + s.w <= g_cx1;
+  if (s.off >= GX_CODED) { blit_coded(d, out, s.off, r0, r1, y - y0, plain); return; }
   const uint8_t* p = &GX_DATA[s.off];
   for (int r = 0; r < r0; r++) p += 1 + GC_RD8(p);
-  int plain = !flip && bx >= g_cx0 && bx + s.w <= g_cx1;
   for (int r = r0; r < r1; r++) {
     const uint8_t* end = p + 1 + GC_RD8(p);
     p++;
@@ -71,8 +120,7 @@ GC_HOT static void blit(uint16_t* out, int y0, int bx, int y, const GxSpr& s, in
         c += 2;
         continue;
       }
-      if (plain && v < 14) { uint16_t col = GC_RD16(&d.pal[v]); for (uint16_t *o = q + c, *stop = o + n; o < stop; o++) *o = col; }
-      else span(d, c, n, v);
+      run_out(d, q, plain, c, n, v);
       c += n;
     }
   }
@@ -171,6 +219,7 @@ void gfx_map_changed(int area) {
         }
         if (in || d == 1) s_mat[y][x] = (uint8_t)(c | d << 4);
       }
+  gfx_look_changed();                            // caves and rooms have their own light
 }
 
 static void load_ramps(void) {
@@ -275,7 +324,7 @@ GC_HOT static void outdoors(uint16_t* out, int s) {
       int i = x + FO, w = hw ? W[i] : 0;
       if (w >= 128) {
         if (!s_sandy && hu < 2 && (!hu || WU[i] < 128)) { d[x] = shade(bank, w < 150 ? 5 : (w < 185 ? 3 : 1)); continue; }      // the bank under the grass
-        if (hi && I[i] >= 128) { d[x] = I[i] < 150 ? 0xFFFF : shade(ice, nib32(t.soft, x) + ((x + y * 2) % 37 < 2)); continue; }
+        if (hi && I[i] >= 128) { d[x] = I[i] < 150 ? 0xFFFF : shade(ice, nib32(t.soft, x) + (((x + y * 2) & 31) < 2)); continue; }
         int u = x - 8, j = u >> 4, sx = GC_RD8(&EASE[u & 15]);                 // how deep it is here
         int a = (mat(j, cy) >> 4) * (16 - sy) + (mat(j, cy + 1) >> 4) * sy, b = (mat(j + 1, cy) >> 4) * (16 - sy) + (mat(j + 1, cy + 1) >> 4) * sy;
         int deep = a * 16 + (b - a) * sx, e = w - 128;                         // 0..768, 0..127
@@ -343,7 +392,7 @@ GC_HOT static void cave(uint16_t* out, int s) {
 }
 
 // ---------------------------------------------------------------- ruins: straight walls
-GC_HOT static void ruins(uint16_t* out, int s) {
+static void ruins(uint16_t* out, int s) {
   const uint16_t *flo = ramp_of(GM_RFLOOR), *top = ramp_of(GM_RTOP), *face = ramp_of(GM_RFACE);
   for (int tx = g_cx0 >> 4; tx <= (g_cx1 - 1) >> 4; tx++) {
     int wall = cls(tx, s) == C_RWALL, up = cls(tx, s - 1) == C_RWALL, dn = cls(tx, s + 1) == C_RWALL, lf = cls(tx - 1, s) == C_RWALL, rt = cls(tx + 1, s) == C_RWALL;
@@ -373,21 +422,24 @@ GC_HOT static void ruins(uint16_t* out, int s) {
 }
 
 // ---------------------------------------------------------------- rooms: a tall back wall, thin beams on the other sides, darkness round it
-GC_HOT static void room(uint16_t* out, int s) {
+static void room(uint16_t* out, int s) {
   const uint16_t *wood = ramp_of(GM_WOOD), *wall = ramp_of(GM_WALL);
   enum { BACK = 36, SIDE = 5 };
   for (int r = 0; r < 16; r++) {
     int y = s * 16 + r, t = y - (s_ry0 - BACK);
     const uint32_t *plank = row32(GX_PLANK, y), *big = row64(GX_NOISE, y);
-    for (int x = g_cx0; x < g_cx1; x++) {
+    int px = g_cx0 - s_rx0, p6;                                            // x in the pattern of posts (36) and of panel boards (6)
+    while (px < 0) px += 36;
+    while (px >= 36) px -= 36;
+    for (p6 = px; p6 >= 6; ) p6 -= 6;
+    for (int x = g_cx0; x < g_cx1; x++, px = px == 35 ? 0 : px + 1, p6 = p6 == 5 ? 0 : p6 + 1) {
       uint16_t c = 0;
       int in = x >= s_rx0 && x < s_rx1, side = x >= s_rx0 - SIDE && x < s_rx1 + SIDE;
       if (side && t >= 0 && y < s_ry1 + SIDE) {
         int g = in && y < s_ry1 + 16 ? g_ground[y >> 4][x >> 4] : 0;
         if (y < s_ry0 && in) {                                             // the back wall: beam, plaster with posts, panels
-          int px = (x - s_rx0) % 36;
           if (t < 4) c = shade(wood, t == 0 ? 7 : 4 - t);
-          else if (t >= BACK - 11) c = shade(wood, t == BACK - 11 ? 7 : (t == BACK - 10 ? 2 : (t == BACK - 1 ? 0 : ((x - s_rx0) % 6 == 0 ? 1 : 4 - ((x - s_rx0) % 6 == 5)))));
+          else if (t >= BACK - 11) c = shade(wood, t == BACK - 11 ? 7 : (t == BACK - 10 ? 2 : (t == BACK - 1 ? 0 : (p6 == 0 ? 1 : 4 - (p6 == 5)))));
           else if (px < 3) c = shade(wood, 5 - px * 2);
           else c = shade(wall, 5 + (nib64(big, x) > 11) - (nib64(big, x) < 4) - (t < 8) * 2 - (px == 3));
         } else if (in && y < s_ry1) {
@@ -452,7 +504,7 @@ static int s_nlamp, s_ls;
 
 void gfx_look_changed(void) {
   int indoor = s_area == GQ_AREA_CAVE || s_area == GQ_AREA_RUINS || (s_area == GQ_AREA_DELVE && G.s.dv_state > 1) ? 1 : (s_area >= GQ_AREA_HOME && s_area <= GQ_AREA_TAVERN ? 2 : 0);
-  static const int16_t WARM[3] = {290, 236, 176};
+  static const int16_t WARM[3] = {278, 242, 194};
   for (int l = 0; l < 4; l++)
     for (int c = 0; c < 3; c++) {
       int n = c == 1 ? 64 : 32;

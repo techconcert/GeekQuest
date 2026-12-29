@@ -59,6 +59,7 @@ void draw_text_n(uint16_t* out, int y0, int x, int y, const char* s, int n, uint
 // ---- village scene (game.cpp) ----
 void world_draw_object(uint16_t* out, int y0, int tx, int ty);      // world.cpp: what stands on a tile
 void world_draw_hero(uint16_t* out, int y0, int x, int y, int dir, int step);
+void ui_clock_changed(void);
 void village_init(uint32_t seed);
 void village_tick(uint32_t dt);
 void village_render(int s, uint16_t* out);

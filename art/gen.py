@@ -252,6 +252,73 @@ def pack_row(px):
     return [len(o)] + o
 
 
+# Most sprites are drawn seldom and are coded much smaller (see coded() below); the ones that are on the screen by the dozen use pack_row, which
+# draws about three times as fast.
+CODED = []
+
+
+def is_fast(name):
+    return name.startswith(("TREE", "V_", "C_", "H_", "TUFT", "FLOWERS")) or name in ("PINE", "BUSH")
+
+
+def pixel_bits(rows, emit):
+    """The yes/no questions that describe a picture, each with its context: like the pixel above? like the one to the left? like the one above right?
+    Otherwise its four bits. The twin of this function is blit_coded() in gfx.cpp."""
+    w = len(rows[0]); up = [0] * (w + 2)
+    for r in rows:
+        l = ll = 0
+        for x, v in enumerate(r):
+            u, ul, ur = up[x + 1], up[x], up[x + 2]
+            for _ in (0,):
+                emit((l == u) + (u == ul) * 2 + (u == ur) * 4 + (u == 0) * 8 + (l == 0) * 16, v == u)
+                if v == u:
+                    break
+                if l != u:
+                    emit(32 + (ul == u) + (l == 0) * 2 + (u == ur) * 4 + (l == ll) * 8, v == l)
+                    if v == l:
+                        break
+                if ur != u and ur != l:
+                    emit(48 + (l == 0), v == ur)
+                    if v == ur:
+                        break
+                n = 1
+                for k in (3, 2, 1, 0):
+                    b = v >> k & 1; emit(49 + n, b); n = n * 2 + b
+            ll, l = l, v
+        up = [0] + r + [0]
+
+
+def coded(pictures):
+    """All pictures through a range coder with one fixed probability per context. Returns the probabilities (of yes, in 1/256) and the bytes of each."""
+    cnt = [[1, 1] for _ in range(65)]
+    for rows in pictures:
+        pixel_bits(rows, lambda c, b: cnt[c].__setitem__(int(b), cnt[c][int(b)] + 1))
+    prob = [max(2, min(254, round(256 * n[1] / sum(n)))) for n in cnt]
+    res = []
+    for rows in pictures:
+        low, rng, nbytes = 0, 1 << 32, 0                # low: a whole number with 32 + 8 * nbytes bits
+
+        def emit(c, b):
+            nonlocal low, rng, nbytes
+            bound = (rng >> 8) * prob[c]
+            if b:
+                rng = bound
+            else:
+                low += bound; rng -= bound
+            while rng < 1 << 24:
+                rng <<= 8; low <<= 8; nbytes += 1
+        rng = 0xFFFFFFFF
+        pixel_bits(rows, emit)
+        total = 4 + nbytes
+        for keep in range(1, total + 1):                 # the shortest start that stays inside whatever follows it
+            cut = 8 * (total - keep)
+            v = (low + (1 << cut) - 1) >> cut
+            if (v << cut) + (1 << cut) - 1 < low + rng and v < 1 << 8 * keep:
+                break
+        res.append(list(v.to_bytes(keep, "big")))
+    return prob, res
+
+
 def add(name, c, idx=None):
     """Quantises, trims and packs a canvas. idx: the pixels already are palette numbers (1: people, else the palette)."""
     ys = [y for y in range(c.h) if any(c.p[y])]
@@ -268,14 +335,18 @@ def add(name, c, idx=None):
     else:
         m, po = {k: k for k in range(16)}, 255 if idx == 1 else idx
         m[None] = 0
-    new = []
-    for y in range(y0, y1):
-        new.extend(pack_row([m[c.p[y][x]] for x in range(x0, x1)]))
+    rows = [[m[c.p[y][x]] for x in range(x0, x1)] for y in range(y0, y1)]
+    names.append(name)
+    if not is_fast(name):
+        if rows not in CODED:
+            CODED.append(rows)
+        recs.append((x1 - x0, y1 - y0, c.ox + x0, c.oy + y0, po, -1 - CODED.index(rows)))
+        return
+    new = [b for r in rows for b in pack_row(r)]
     off = bytes(data).find(bytes(new))                # the same shape in other colours is stored once
     if off < 0:
         off = len(data); data.extend(new)
     recs.append((x1 - x0, y1 - y0, c.ox + x0, c.oy + y0, po, off))
-    names.append(name)
 
 
 def add_like(name, c, base, base_name):
@@ -391,7 +462,14 @@ for tag, px in (("BIG", 19), ("MID", 15)):
 out.append(f'static const char GX_FCHARS[] = "{CHARS["MID"]}";      // the big letters are the first {len(CHARS["BIG"])}')
 out.append(f'enum {{ GX_BIG_COUNT = {len(CHARS["BIG"])}, GX_MID_COUNT = {len(CHARS["MID"])} }};')
 
-table("GX_DATA", "uint8_t", data, "sprites")
+prob, packed = coded(CODED)
+FIRST, where = len(data), []
+for b in packed:
+    where.append(len(data)); data.extend(b)
+recs = [r if r[5] >= 0 else r[:5] + (where[-1 - r[5]],) for r in recs]
+data.extend([0] * 8)                                   # the decoder reads a little ahead
+table("GX_DATA", "uint8_t", data, "sprites"); table("GX_PROB", "uint8_t", prob, "sprites")
+out.append(f"enum {{ GX_CODED = {FIRST}, GX_MAXW = {max(r[0] for r in recs)} }};      // sprites from this offset on are range coded (coded() in art/gen.py)")
 flat, at, k = [0], [], 0
 while k < len(pals):
     snowy = k in SNOWY
@@ -406,7 +484,7 @@ while k < len(pals):
 recs = [r[:4] + (at[r[4]] if r[4] != 255 else 0,) + r[5:] for r in recs]
 table("GX_PAL", "uint16_t", flat, "sprites")
 assert len(data) < 65536 and len(names) < 255, (len(data), len(names))
-out.append("struct GxSpr { uint8_t w, h; int8_t ox, oy; uint16_t pal, off; };      // off: where its rows start in GX_DATA, each row packed (see pack_row in art/gen.py)")
+out.append("struct GxSpr { uint8_t w, h; int8_t ox, oy; uint16_t pal, off; };      // off: where its rows start in GX_DATA, see pack_row and coded in art/gen.py")
 out.append("static const GxSpr GX_SPR[] GC_ROM_ATTR = {" + ",".join("{%d,%d,%d,%d,%d,%d}" % r for r in recs) + "};")
 sizes["sprites"] += 8 * len(recs)
 out.append('#include "gfx_ids.h"')

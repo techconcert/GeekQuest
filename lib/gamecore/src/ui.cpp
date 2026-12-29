@@ -343,6 +343,7 @@ void ui_debug_show_card(int id) {
   else card_close();
 }
 
+void ui_clock_changed(void) { s_card_dirty = 1; }      // a card shows it at once
 int ui_card_id(void) { return s_card; }
 
 int ui_card_covers(int strip) { return s_card && strip >= 2 && strip <= 12; }

@@ -238,7 +238,7 @@ def barrel(m):
 
 
 def pillar(m):
-    m.box(1.5, 3, 0, 14.5, 15, 3, RUINP); m.cyl(8, 9, 4.8, 3, 21, RUIN, n=12); m.box(2, 3.6, 21, 14, 14.4, 24, RUINP); m.box(3.4, 5, 24, 12, 13, 25, RUINP)
+    m.box(1.5, 3, 0, 14.5, 15, 3, RUINP); m.cyl(8, 9, 4.8, 3, 21, RUINP, n=12); m.box(2, 3.6, 21, 14, 14.4, 24, RUINP); m.box(3.4, 5, 24, 12, 13, 25, RUINP)
 
 
 def altar(m):
