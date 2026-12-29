@@ -10,10 +10,10 @@ weekday and date (for example SAT NOV 14, 2026). At night
 
 **Download:** every build of the `main` branch is published on the
 [Releases page](https://github.com/techconcert/GeekQuest/releases). Releases are named by number
-(GeekQuest r10, **GeekQuest r11**, ...; the number lives in the `VERSION` file) and the newest is marked
+(GeekQuest r15, **GeekQuest r16**, ...; the number lives in the `VERSION` file) and the newest is marked
 "Latest". Each release has the two firmware files, `preview.html` (the game in your browser)
 and `SHA256SUMS.txt`. The file names also carry the short commit, for example
-`SDP_GeekQuest_quest_r11-1a2b3c4.bin`.
+`SDP_GeekQuest_quest_r16-1a2b3c4.bin`.
 
 ## What the game looks like
 
@@ -26,6 +26,16 @@ Screenshots from the preview (the same game core the clock runs), one per place 
 | Ruins | Home | Shop | Tavern |
 |---|---|---|---|
 | ![Ruins](docs/screenshots/ruins.png) | ![Home](docs/screenshots/home.png) | ![Shop](docs/screenshots/shop.png) | ![Tavern](docs/screenshots/tavern.png) |
+
+The village through the year, at night and on a festival evening:
+
+| Spring | Autumn | Winter |
+|---|---|---|
+| ![Spring](docs/screenshots/spring.png) | ![Autumn](docs/screenshots/autumn.png) | ![Winter](docs/screenshots/winter.png) |
+
+| Night | Festival | A talk | The clock card |
+|---|---|---|---|
+| ![Night](docs/screenshots/night.png) | ![Festival](docs/screenshots/festival.png) | ![Talk](docs/screenshots/talk.png) | ![Clock card](docs/screenshots/card.png) |
 
 ## Deep missions (R8)
 
@@ -194,8 +204,10 @@ The preview is the same game core as the clock, plus a debug panel that is not i
 the season, weather, a festival, live weather and sleep mode, start any quest, open the info cards,
 and **send the hero on a mission** (cave, shop, forest, fishing, bed and so on) to see each scene.
 
-Art: tiles and sprites are `assets/src/*.png` on a 16x16 grid with the 16-colour palette in
-`tools/palette.py`. After editing run `python tools/png2tiles.py`.
+Art (r16): everything is painted by the Python scripts in `art/`. `python3 art/gen.py` (Pillow, numpy and the Inter font) writes
+`lib/gamecore/src/gfx_art.h`; the result is committed, so the firmware build does not need them. `python3 tools/make_screenshots.py`
+renders the pictures above, and `tools/clockbench/run.sh` counts the clock's instructions per picture in an emulator.
+The small 5x7 text of the safe mode screen comes from `tools/font5x7.py` and `tools/palette.py` (`python tools/png2tiles.py`).
 
 ## Repository layout
 
@@ -204,20 +216,23 @@ firmware/        ESP8266 entry (main.cpp), ST7789 driver, recovery layer (safety
                  weather (wxnet.cpp), sleep schedule (nightmode.cpp), settings page (config.cpp)
 lib/gamecore/    portable game core (no heap, no libc), used by the firmware and the preview
 lib/gqsafe/      pure decision code of the recovery layer (boot counters, WiFi ladder, upload checks)
-assets/src/      editable PNG sheets
+art/             the painters of the ground, buildings, people, monsters, icons and letters
+archive/r15/     the graphics of r15 and before, not compiled
 tools/           asset converter, version stamp, .bin safety checks, source lint, CI guards
 content/talk/    villager dialogue scripts (compiled into the firmware by tools/gen_talk.py)
 firmware/config_page.h  source of the /config page; the firmware serves the gzip copy in config_page_gz.h (run tools/gen_config_gz.py after editing it, CI verifies)
-docs/            design notes (DESIGN.md, DESIGN-R3.md), the owner's recovery guide
+docs/            design notes (DESIGN.md; DESIGN-R16.md for the graphics), the owner's recovery guide
 preview/         browser preview (WebAssembly)
 test/            host tests
 ```
 
 ## How it draws
 
-No full framebuffer (115 KB would not fit). The screen is 15 strips of 240x16 pixels; only strips
-that changed are redrawn and sent. Art is stored as 4-bit indexed tiles in flash and expanded
-through a 16-colour palette, which also makes the day/night tints cheap.
+No full framebuffer (115 KB would not fit). The screen is 15 strips of 240x16 pixels, and every strip is ten blocks of 24 columns; only
+blocks in which something changed are drawn and sent, on average about 6% of the screen per step. A strip is built from back to front:
+textured ground with round edges, then the things and people of each tile row, then the light (season, time of day, lamps), then weather
+and the bars. Sprites are coded with 13 colours each in flash; seasons and recoloured monsters only change the palette. Design:
+[docs/DESIGN-R16.md](docs/DESIGN-R16.md).
 
 ## License
 

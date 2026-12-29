@@ -1,4 +1,9 @@
-What is new in GeekQuest r15:
+What is new in GeekQuest r16:
 
-- Switch game mode no longer lists the game you are already running (on GeekQuest it shows GeekQuestAI and MiniGodus). Update the running game with "Check for a new version".
-- While a firmware upload runs, and after it is installed while the page waits to reload, every button and link on the update page is greyed out and cannot be clicked. A failed upload unlocks the page again.
+- New graphics everywhere: textured ground with round paths, shores and ponds, and painted houses, trees, furniture, caves and ruins with light and shadow.
+- New hero, villagers (each with their own clothes and hat), animals and monsters, and all 15 deep mission bosses drawn anew and larger.
+- The seasons change the whole picture: blossom in spring, orange and red trees in autumn, snow on trees and roofs in winter.
+- Evenings and nights are lit by windows, lanterns, the campfire, torches and fireplaces.
+- The top and bottom bars, dialogues and info cards are white on black or blue in bigger, smoother letters. The order in the bars is the same.
+- Only the parts of the screen that change are redrawn.
+- Saved games and all settings carry over.

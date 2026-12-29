@@ -1,7 +1,8 @@
 // Pictures of the game from the real core, for tools/make_screenshots.py and for looking at the art while working on it.
 //   shots OUT.ppm key=value ...      240x240 binary PPM
 // area=0..7 (GQ_AREA_*)  boss=0..14  delve=1..3 (biome, with seed=N)  day=N (28 days a year, 7 a season)  min=0..1439  wx=0..6  projects=MASK
-// run=SECONDS (after everything is set)  card=1..4  chat=NPC  warm=MINUTES (normal play before the picture is set up)  coins=N  temp=TENTHS
+// hx= hy= (move the hero to a tile, only for the picture)
+// run=MILLISECONDS (after everything is set)  card=1..4  chat=NPC  warm=MINUTES (normal play before the picture is set up)  coins=N  temp=TENTHS
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,7 +30,8 @@ int main(int c, char** v) {
   gc_set_live_weather(wx < 0 ? 0 : wx, arg(c, v, "temp", 185), 0);
   gc_set_clock(mn / 60, mn % 60, 1);
   G.s.minute = (uint16_t)mn;
-  run(100000);                              // past the network lines of the first 90 s
+  int after = arg(c, v, "run", area >= 0 || boss >= 0 ? 3000 : 0);
+  run(113000 - after % 16000);              // past the network lines of the first 90 s, and the bottom bar at what the hero does
   for (int i = arg(c, v, "warm", 0); i > 0; i--) run(60000);
   G.s.minute = (uint16_t)mn;
   gc_set_clock(mn / 60, mn % 60, 1);
@@ -37,8 +39,9 @@ int main(int c, char** v) {
   if (delve) gc_debug(GQ_DBG_DELVE, delve | arg(c, v, "seed", 7) << 2);
   if (boss >= 0) gc_debug(GQ_DBG_BOSS, boss);
   if (arg(c, v, "chat", -1) >= 0) gc_debug(GQ_DBG_FORCE_CHAT, arg(c, v, "chat", 0));
-  run(arg(c, v, "run", 1000 * (area >= 0 || boss >= 0 ? 3 : 0)) );
+  run(after);
   if (arg(c, v, "card", 0)) { ui_debug_show_card(arg(c, v, "card", 0)); run(100); }
+  if (arg(c, v, "hx", -1) >= 0) { A[A_HERO].x = (int16_t)(arg(c, v, "hx", 0) * 16); A[A_HERO].y = (int16_t)(arg(c, v, "hy", 0) * 16); }   // shows him elsewhere
   std::FILE* f = std::fopen(v[1], "wb");
   if (!f) return 1;
   std::fprintf(f, "P6\n%d %d\n255\n", GC_W, GC_H);

@@ -3,6 +3,7 @@
 #include "gq_test.h"
 #include "../lib/gamecore/src/gc_internal.h"
 #include "../lib/gamecore/src/gq_mod.h"
+#include "../lib/gamecore/src/gfx.h"
 
 extern void ui_debug_show_card(int id);
 extern "C++" const char* ui_band_text(void);
@@ -54,6 +55,10 @@ static GqLook look(int season, int wash_k, int wash_rgb, int t) {
   return l;
 }
 
+// r16: colours of the world go through gfx_world_colour (away from lamps), the interface keeps g_ui.
+static uint16_t world_col(int i) { return i ? gfx_world_colour(GC_RD16(&GC_PALETTE[i])) : 0; }
+static uint32_t world_hash() { uint32_t h = 2166136261u; for (int s = 1; s < GC_ROWS - 1; s++) { gqt::render_strip_guarded(s); for (int i = 0; i < GC_STRIP_PIXELS; i++) h = (h ^ gqt::strip[i]) * 16777619u; } return h; }
+
 static void test_palette() {
   gc_init(GC_SCENE_VILLAGE, 7, 0);
   static const int depths[] = {0, 40, 100};
@@ -66,31 +71,27 @@ static void test_palette() {
       for (int i = 0; i < 16; i++) {
         uint16_t want = i ? ref_colour(GC_RD16(&GC_PALETTE[i]), d, t) : 0;
         uint16_t ui = i ? ref_colour(GC_RD16(&GC_PALETTE[i]), d, 256) : 0;
-        if (t == 256 && i) CHECK(g_pal[i] == old_colour(GC_RD16(&GC_PALETTE[i]), d));
-        CHECK(g_pal[i] == want);
-        CHECK(g_act[i] == want);
+        if (t == 256 && i) CHECK(world_col(i) == old_colour(GC_RD16(&GC_PALETTE[i]), d));
+        CHECK(world_col(i) == want);
         CHECK(g_ui[i] == ui);
       }
     }
   }
   gc_set_depth(0);
-  // season: world palette changes, actors and UI do not
+  // season: the ground and the trees change, the interface does not
   GqLook sp = look(0, 0, 0, 256);
   gfx_set_look(&sp);
-  uint16_t spring[16], act[16], ui[16];
-  for (int i = 0; i < 16; i++) { spring[i] = g_pal[i]; act[i] = g_act[i]; ui[i] = g_ui[i]; }
+  uint16_t spring[16], ui[16];
+  for (int i = 0; i < 16; i++) { spring[i] = world_col(i); ui[i] = g_ui[i]; }
+  uint32_t seen[4] = {world_hash()};
   for (int s = 1; s < 4; s++) {
     GqLook l = look(s, 0, 0, 256);
     gc_clear_dirty();
     gfx_set_look(&l);
     CHECK(gc_dirty_mask() == (1u << GC_ROWS) - 1);
-    int diff = 0;
-    for (int i = 0; i < 16; i++) {
-      diff += g_pal[i] != spring[i];
-      CHECK(g_act[i] == act[i]);
-      CHECK(g_ui[i] == ui[i]);
-    }
-    CHECK(diff >= 3);
+    for (int i = 0; i < 16; i++) CHECK(g_ui[i] == ui[i]);
+    seen[s] = world_hash();
+    for (int k = 0; k < s; k++) CHECK(seen[k] != seen[s]);
     gc_clear_dirty();
     gfx_set_look(&l);                      // unchanged look: nothing dirty
     CHECK(gc_dirty_mask() == 0);
@@ -98,18 +99,18 @@ static void test_palette() {
   // wash at full strength: everything but transparent becomes the wash colour
   GqLook w = look(0, 255, 0xFFFF, 256);
   gfx_set_look(&w);
-  for (int i = 1; i < 16; i++) { CHECK(g_pal[i] == 0xFFFF); CHECK(g_act[i] == 0xFFFF); CHECK(g_ui[i] == ui[i]); }
+  for (int i = 1; i < 16; i++) { CHECK(world_col(i) == 0xFFFF); CHECK(g_ui[i] == ui[i]); }
   // partial wash lies between the base colour and the wash colour
   GqLook h = look(0, 128, 0xFFFF, 256);
   gfx_set_look(&h);
   for (int i = 1; i < 16; i++) {
-    CHECK(((g_pal[i] >> 11) & 31) >= ((spring[i] >> 11) & 31));
-    CHECK((g_pal[i] & 31) >= (spring[i] & 31));
+    CHECK(((world_col(i) >> 11) & 31) >= ((spring[i] >> 11) & 31));
+    CHECK((world_col(i) & 31) >= (spring[i] & 31));
   }
   // tint up to 320 never overflows a channel
   GqLook br = look(0, 0, 0, 320);
   gfx_set_look(&br);
-  for (int i = 1; i < 16; i++) CHECK(g_pal[i] != 0 || GC_RD16(&GC_PALETTE[i]) == 0);
+  for (int i = 1; i < 16; i++) CHECK(world_col(i) != 0 || GC_RD16(&GC_PALETTE[i]) == 0);
   std::printf("palette ok\n");
 }
 
@@ -235,7 +236,7 @@ static void test_banner() {
   CHECK(gc_dirty_mask() & (1u << (GC_ROWS - 1)));
   gqt::render_strip_guarded(14);
   int lit = 0;
-  for (int i = 0; i < GC_STRIP_PIXELS; i++) lit += gqt::strip[i] == g_ui[P_WHITE];
+  for (int i = 0; i < GC_STRIP_PIXELS; i++) lit += gqt::strip[i] == g_ui[P_YELLOW];
   CHECK(lit > 50);
   for (int i = 0; i < 4 * 7; i++) gc_tick(250);   // 6 s later it is gone
   gc_clear_dirty();

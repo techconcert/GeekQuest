@@ -1,4 +1,4 @@
-"""Painting helpers : a small canvas, colour ramps, selective outlines, ground shadows.
+"""Painting helpers (from MiniGodus): a small canvas, colour ramps, selective outlines, ground shadows.
 
 A sprite is 4 bits per pixel with its OWN 16-colour palette:
   0 transparent, 1..13 colours, 14 window glass (glows at night), 15 ground shadow (darkens what is under it).
